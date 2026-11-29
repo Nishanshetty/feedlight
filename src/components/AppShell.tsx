@@ -230,7 +230,7 @@ function AppShellInner({ sidebar, main, onRefreshComplete }: Props) {
                 ? `Last synced ${new Date(lastSyncedAt).toLocaleString()}`
                 : undefined
             }
-            className="mr-2 hidden sm:inline font-label text-ui-small uppercase tracking-[0.1em] text-outline"
+            className="mr-2 hidden sm:inline font-label text-ui-small text-outline"
           >
             Synced {syncedLabel}
           </span>
