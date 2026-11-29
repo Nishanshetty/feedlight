@@ -1688,10 +1688,9 @@ export default function ArticlePane({
   }, [itemId]);
 
   /**
-   * Shows the key points for the open article. `open` (on load) uses the saved
-   * ones if they exist and otherwise generates them only when that happens
-   * automatically: Local provider with the setting on. `generate` (the ✦
-   * button, Retry) always asks the model.
+   * Shows the key points for the open article. `open` (on load) only shows the
+   * saved ones, so opening an article never calls a model. `generate` (the ✦
+   * button, Retry) asks the model.
    */
   async function runKeyPoints(mode: "open" | "generate") {
     if (isYT || result.state !== "ok" || !aiSettings?.enabled) return;
@@ -1716,12 +1715,10 @@ export default function ArticlePane({
             return;
           }
         } catch {
-          /* fall through to generation */
+          /* nothing saved to show */
         }
       }
-      const automatic =
-        aiSettings.provider === "local" && aiSettings.autoKeyPoints;
-      if (!automatic) return;
+      return;
     }
 
     setTakeawaysLoading(true);

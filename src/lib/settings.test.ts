@@ -58,7 +58,6 @@ describe("aiConfig", () => {
     localApiUrl: "http://localhost:11434",
     localModel: "llama3.2",
     geminiModel: "gemini-3.6-flash",
-    autoKeyPoints: true,
   };
 
   it("sends the protocol to the local provider so it picks a transport", () => {
@@ -118,29 +117,12 @@ describe("setAiSettings", () => {
       localApiUrl: "http://192.168.0.109:8080/v1",
       localModel: "qwen3.8-flash",
       geminiModel: "gemini-3.6-flash",
-      autoKeyPoints: true,
     });
 
     await expect(settings.getAiSettings()).resolves.toMatchObject({
       localProtocol: "openai",
       localApiUrl: "http://192.168.0.109:8080/v1",
       localModel: "qwen3.8-flash",
-    });
-  });
-
-  it("generates key points automatically unless turned off", async () => {
-    await expect(settings.getAiSettings()).resolves.toMatchObject({
-      autoKeyPoints: true,
-    });
-  });
-
-  it("persists turning automatic key points off", async () => {
-    const current = await settings.getAiSettings();
-    await settings.setAiSettings({ ...current, autoKeyPoints: false });
-
-    expect(storeMap.get("ai_auto_key_points")).toBe(false);
-    await expect(settings.getAiSettings()).resolves.toMatchObject({
-      autoKeyPoints: false,
     });
   });
 
