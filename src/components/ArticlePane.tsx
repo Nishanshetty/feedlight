@@ -36,6 +36,7 @@ import {
   listTags,
 } from "../lib/db";
 import { useReader } from "../lib/reader-context";
+import { isYouTubeWatch } from "../lib/feed-card";
 import {
   anchorFromRange,
   findRange,
@@ -132,27 +133,6 @@ type ReaderSettings = {
   onChangeColumnWidth: (w: "narrow" | "medium" | "wide") => void;
   onChangeLineHeight: (lh: "compact" | "normal" | "roomy") => void;
 };
-
-function isYouTubeWatch(url: string): boolean {
-  try {
-    const p = new URL(url);
-    const host = p.hostname.replace(/^www\./, "");
-    // youtu.be/<id> short links
-    if (host === "youtu.be") return p.pathname.length > 1;
-    // youtube.com and subdomains (m., music., …): the common video URL forms
-    if (host === "youtube.com" || host.endsWith(".youtube.com")) {
-      return (
-        (p.pathname === "/watch" && !!p.searchParams.get("v")) ||
-        p.pathname.startsWith("/shorts/") ||
-        p.pathname.startsWith("/live/") ||
-        p.pathname.startsWith("/embed/")
-      );
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
 
 function getParagraphs(html: string): string[] {
   if (typeof window === "undefined") return [];
