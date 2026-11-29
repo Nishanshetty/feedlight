@@ -235,6 +235,18 @@ pub async fn list_models(base_url: &str) -> Result<Vec<LocalModel>, String> {
     Ok(models)
 }
 
+/// The context window the server was started with, for the configured model.
+/// Only llama.cpp reports it (`meta.n_ctx`); `Ok(None)` for every other server
+/// and for a model the listing doesn't name.
+pub async fn model_context(cfg: &AiConfig) -> Result<Option<u32>, String> {
+    let models = list_models(cfg.local_url()).await?;
+    Ok(models
+        .into_iter()
+        .find(|m| m.name == cfg.model)
+        .and_then(|m| m.context_length)
+        .and_then(|n| u32::try_from(n).ok()))
+}
+
 async fn post(
     cfg: &AiConfig,
     body: ChatRequest<'_>,
@@ -270,25 +282,6 @@ pub async fn complete(cfg: &AiConfig, prompt: String, timeout_secs: u64) -> Resu
         .map_err(|e| format!("Invalid response: {e}"))?;
 
     Ok(first_choice_text(&parsed).trim().to_string())
-}
-
-pub async fn complete_stream(
-    cfg: &AiConfig,
-    prompt: String,
-    timeout_secs: u64,
-    on_token: &Channel<String>,
-) -> Result<String, String> {
-    let body = ChatRequest {
-        model: &cfg.model,
-        messages: vec![ChatMessage {
-            role: "user".to_string(),
-            content: prompt,
-        }],
-        stream: true,
-    };
-
-    let mut resp = post(cfg, body, timeout_secs).await?;
-    stream_into(&mut resp, on_token).await
 }
 
 pub async fn chat_stream(

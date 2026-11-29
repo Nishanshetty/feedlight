@@ -53,7 +53,6 @@ pub fn run() {
             commands::tts::list_elevenlabs_voices,
             commands::ai::list_local_models,
             commands::ai::check_gemini,
-            commands::ai::summarize_article,
             commands::ai::chat_article,
             commands::ai::suggest_questions,
             commands::ai::key_takeaways,

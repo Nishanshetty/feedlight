@@ -115,7 +115,7 @@ saved/offline reads open instantly.
 `id` (PK), `item_id` (→ feed_items, cascade), `quote`, `prefix`, `suffix`, `note`,
 `created_at`.
 
-**`item_takeaways`** — cache of AI key takeaways so they aren't regenerated per open.
+**`item_takeaways`** — cache of the reader's AI key points so they aren't regenerated per open.
 `item_id` (PK → feed_items, cascade), `takeaways_json`, `model`, `created_at`. A
 model change invalidates the cache (the client regenerates).
 
@@ -168,7 +168,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | `feed` | `fetch_feed`, `resolve_youtube_handle` | RSS/Atom fetch + autodiscovery; YouTube `@handle` → channel |
 | `extract` | `fetch_article_html`, `fetch_image_base64` | Fetch raw HTML for Readability; inline images past CSP |
 | `tts` | `synthesize_speech`, `list_tts_voices` | Google Cloud TTS (REST, user API key) |
-| `ai` | `list_local_models`, `check_gemini`, `summarize_article`, `chat_article`, `suggest_questions`, `key_takeaways`, `generate_digest`, `generate_discover_queries` | Prompts in `ai/mod.rs`; transport per backend (`ai/ollama.rs`, `ai/openai.rs`, `ai/gemini.rs`) behind `ai/provider.rs` |
+| `ai` | `list_local_models`, `check_gemini`, `chat_article`, `suggest_questions`, `key_takeaways`, `generate_digest`, `generate_discover_queries` | Prompts in `ai/mod.rs`; transport per backend (`ai/ollama.rs`, `ai/openai.rs`, `ai/gemini.rs`) behind `ai/provider.rs`. `provider::context_tokens` looks up the model's context window once per launch (Ollama `/api/show`, llama.cpp `n_ctx`); every Ollama request sends it as `num_ctx` |
 | `video` | `open_video_window` | Open a YouTube watch page top-level in its own window |
 | `export` | `export_markdown` | Write highlights markdown (e.g. to an Obsidian vault) |
 
@@ -232,7 +232,7 @@ plus [SavedView](../src/components/SavedView.tsx), [HighlightsView](../src/compo
 | Reader / extraction | `ArticlePane` | `extract::fetch_article_html`, `fetch_image_base64` |
 | Resume reading | `ArticlePane` scroll → `item_states.read_progress` | — |
 | Text-to-speech | `ArticlePane` (system) | `tts::synthesize_speech`, `list_tts_voices` (google) |
-| AI summary / chat / takeaways / discover | `ArticlePane`, `DiscoverView`, `DigestView` | `ai::*` |
+| AI key points / chat / discover | `ArticlePane`, `DiscoverView`, `DigestView` | `ai::*` |
 | Highlights | `ArticlePane`, `HighlightsView`, `highlight-anchor` | `export::export_markdown` (→ Obsidian) |
 | Saved (feed items + external) | `SavedView`, `ArticlePane`, `db` (`__saved__` feed) | — |
 | YouTube playback | `ArticlePane` | `video::open_video_window` |

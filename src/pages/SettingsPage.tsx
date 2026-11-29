@@ -339,7 +339,7 @@ function AiSection() {
       // Saving a key is only half the action. Verify it against the provider
       // right away, so the verdict lands in the ✓/✗ line instead of waiting
       // for a Test click — and so a wrong key is visible before an article is
-      // opened and the summary silently fails.
+      // opened and its key points fail.
       await checkConnection();
     } catch {
       setKeySaveState("error");
@@ -356,7 +356,7 @@ function AiSection() {
       setKeySaveState("saved");
       setTimeout(() => setKeySaveState("idle"), 2000);
       // Same reasoning as saving: an instance that does need a key now fails
-      // visibly, rather than at the next summary request.
+      // visibly, rather than at the next key points request.
       await checkConnection();
     } catch {
       setKeySaveState("error");
@@ -470,7 +470,8 @@ function AiSection() {
             Enable AI Features
           </p>
           <p className="text-xs font-body text-on-surface-variant mt-0.5">
-            Adds summaries, key takeaways, article chat and the daily digest.
+            Adds key points (✦ in the reader), article chat and the daily
+            digest.
           </p>
         </div>
         <button
