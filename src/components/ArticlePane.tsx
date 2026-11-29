@@ -2583,11 +2583,18 @@ export default function ArticlePane({
                         </svg>
                       </button>
                       {takeawaysOpen && (
-                        <ul className="mt-3 space-y-2">
+                        <ul
+                          className="mt-3 space-y-2"
+                          // The reader's own font (inherited) at 90% of the
+                          // article size, so A−/A+ resizes the points too.
+                          style={{
+                            fontSize: `${Math.max(14, Math.round(fontSize * 0.9))}px`,
+                          }}
+                        >
                           {takeaways!.map((t, i) => (
                             <li
                               key={i}
-                              className="flex gap-2.5 text-sm font-body leading-relaxed text-reader-text"
+                              className="flex gap-2.5 leading-relaxed text-reader-text"
                             >
                               <span className="text-reader-primary shrink-0">
                                 •
