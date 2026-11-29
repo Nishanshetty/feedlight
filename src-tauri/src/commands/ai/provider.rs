@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use tauri::ipc::Channel;
 
 use super::{gemini, ollama, openai};
@@ -182,8 +184,78 @@ pub struct LocalModel {
     pub context_length: Option<u64>,
 }
 
+// ── Context window ───────────────────────────────────────────────────────────
+
+/// Context window assumed when the server doesn't report one. Every current
+/// local model handles it.
+pub const DEFAULT_CONTEXT_TOKENS: u32 = 8192;
+
+/// Ceiling for the `num_ctx` sent to Ollama. It is one fixed value, not sized
+/// per article, because Ollama reloads the model whenever `num_ctx` changes;
+/// every Ollama request uses it so switching features never forces a reload.
+/// 16k tokens holds roughly 10,000 words while keeping memory use moderate.
+pub const OLLAMA_MAX_CONTEXT_TOKENS: u32 = 16384;
+
+/// Gemini's window is far larger than any article, so its input is never cut.
+const GEMINI_CONTEXT_TOKENS: u32 = 1_000_000;
+
+/// Context windows already looked up this session, by protocol, URL and model.
+/// A model's window only changes if a different build is pulled under the same
+/// name, so asking once per launch is enough. Failed lookups are not stored, so
+/// the next request asks again.
+fn context_cache() -> &'static Mutex<HashMap<String, u32>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// How many tokens of context the configured model has to work with. For
+/// Ollama this is also the `num_ctx` every request sends.
+pub async fn context_tokens(cfg: &AiConfig) -> u32 {
+    if cfg.provider == AiProvider::Gemini {
+        return GEMINI_CONTEXT_TOKENS;
+    }
+    let protocol = match cfg.protocol {
+        LocalProtocol::Ollama => "ollama",
+        LocalProtocol::OpenAi => "openai",
+    };
+    let key = format!("{protocol}|{}|{}", cfg.local_url(), cfg.model);
+    let cached = context_cache()
+        .lock()
+        .ok()
+        .and_then(|c| c.get(&key).copied());
+    if let Some(n) = cached {
+        return n;
+    }
+    let looked_up = match cfg.protocol {
+        LocalProtocol::Ollama => ollama::model_context(cfg).await,
+        LocalProtocol::OpenAi => openai::model_context(cfg).await,
+    };
+    match looked_up {
+        Ok(reported) => {
+            let n = resolve_context(cfg.protocol, reported);
+            if let Ok(mut cache) = context_cache().lock() {
+                cache.insert(key, n);
+            }
+            n
+        }
+        Err(_) => DEFAULT_CONTEXT_TOKENS,
+    }
+}
+
+/// The window to use given what the server reported. Ollama's is capped at
+/// `OLLAMA_MAX_CONTEXT_TOKENS` because the app chooses it and pays for it in
+/// memory; an OpenAI-compatible server's `n_ctx` is what it was started with,
+/// so it is used as is.
+fn resolve_context(protocol: LocalProtocol, reported: Option<u32>) -> u32 {
+    match (protocol, reported) {
+        (LocalProtocol::Ollama, Some(n)) => n.min(OLLAMA_MAX_CONTEXT_TOKENS),
+        (LocalProtocol::OpenAi, Some(n)) => n,
+        (_, None) => DEFAULT_CONTEXT_TOKENS,
+    }
+}
+
 /// One-shot completion. Used by the features that parse structured output
-/// (takeaways, suggested questions, digest, discover queries).
+/// (suggested questions, digest, discover queries).
 pub async fn complete(cfg: &AiConfig, prompt: String, timeout_secs: u64) -> Result<String, String> {
     match cfg.provider {
         AiProvider::Local => match cfg.protocol {
@@ -194,24 +266,28 @@ pub async fn complete(cfg: &AiConfig, prompt: String, timeout_secs: u64) -> Resu
     }
 }
 
-/// Token-by-token completion. Each token is pushed to `on_token` as it arrives;
-/// the accumulated text is also returned so callers don't have to reassemble it.
-pub async fn complete_stream(
+/// One-shot completion whose answer must be a JSON array of at most
+/// `max_items` strings. Ollama and Gemini are told so through their structured
+/// output options, which small local models follow far more reliably than a
+/// sentence in the prompt. OpenAI-compatible servers differ too much in what
+/// `response_format` they accept, so they get the prompt alone. The result is
+/// still raw text for `parse_json_array`.
+pub async fn complete_json_list(
     cfg: &AiConfig,
     prompt: String,
+    max_items: usize,
     timeout_secs: u64,
-    on_token: &Channel<String>,
 ) -> Result<String, String> {
     match cfg.provider {
         AiProvider::Local => match cfg.protocol {
             LocalProtocol::Ollama => {
-                ollama::complete_stream(cfg, prompt, timeout_secs, on_token).await
+                ollama::complete_json_list(cfg, prompt, max_items, timeout_secs).await
             }
-            LocalProtocol::OpenAi => {
-                openai::complete_stream(cfg, prompt, timeout_secs, on_token).await
-            }
+            LocalProtocol::OpenAi => openai::complete(cfg, prompt, timeout_secs).await,
         },
-        AiProvider::Gemini => gemini::complete_stream(cfg, prompt, timeout_secs, on_token).await,
+        AiProvider::Gemini => {
+            gemini::complete_json_list(cfg, prompt, max_items, timeout_secs).await
+        }
     }
 }
 
@@ -259,6 +335,28 @@ pub fn parse_json_array(raw: &str, what: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caps_ollama_context_but_trusts_an_openai_server() {
+        assert_eq!(
+            resolve_context(LocalProtocol::Ollama, Some(131072)),
+            OLLAMA_MAX_CONTEXT_TOKENS
+        );
+        assert_eq!(resolve_context(LocalProtocol::Ollama, Some(4096)), 4096);
+        assert_eq!(resolve_context(LocalProtocol::OpenAi, Some(131072)), 131072);
+    }
+
+    #[test]
+    fn falls_back_to_the_default_when_no_window_is_reported() {
+        assert_eq!(
+            resolve_context(LocalProtocol::Ollama, None),
+            DEFAULT_CONTEXT_TOKENS
+        );
+        assert_eq!(
+            resolve_context(LocalProtocol::OpenAi, None),
+            DEFAULT_CONTEXT_TOKENS
+        );
+    }
 
     #[test]
     fn reads_a_plain_json_array() {

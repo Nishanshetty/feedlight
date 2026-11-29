@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
 use super::provider::{
-    http_client, status_error, AiConfig, ChatMessage, LocalModel, LocalProtocol,
+    context_tokens, http_client, status_error, AiConfig, ChatMessage, LocalModel, LocalProtocol,
 };
 
 const WHAT: &str = "Ollama";
@@ -40,11 +40,22 @@ struct ModelDetails {
     quantization_level: Option<String>,
 }
 
+/// Request options. Only `num_ctx` is set: Ollama's default context is small
+/// and, when a prompt doesn't fit, it silently drops the start of it.
+#[derive(Serialize)]
+struct Options {
+    num_ctx: u32,
+}
+
 #[derive(Serialize)]
 struct GenerateRequest<'a> {
     model: &'a str,
     prompt: String,
     stream: bool,
+    /// A JSON schema the answer must match (structured outputs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<serde_json::Value>,
+    options: Options,
 }
 
 #[derive(Deserialize)]
@@ -57,17 +68,20 @@ struct ChatRequest<'a> {
     model: &'a str,
     messages: Vec<ChatMessage>,
     stream: bool,
+    options: Options,
+}
+
+/// The part of `/api/show` that carries the model's trained context window,
+/// under an architecture-specific key such as `llama.context_length`.
+#[derive(Deserialize)]
+struct ShowResponse {
+    #[serde(default)]
+    model_info: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
 struct ChatResponseMessage {
     content: String,
-}
-
-#[derive(Deserialize)]
-struct GenerateStreamChunk {
-    #[serde(default)]
-    response: String,
 }
 
 #[derive(Deserialize)]
@@ -153,69 +167,105 @@ fn map_tag_models(models: Vec<TagModel>) -> Vec<LocalModel> {
     mapped
 }
 
-pub async fn complete(cfg: &AiConfig, prompt: String, timeout_secs: u64) -> Result<String, String> {
+/// The model's trained context window, from `/api/show`. `Ok(None)` when Ollama
+/// answers but doesn't say, which older versions do.
+pub async fn model_context(cfg: &AiConfig) -> Result<Option<u32>, String> {
+    let url = format!("{}/api/show", cfg.local_url());
+    let resp = http_client(5)?
+        .post(&url)
+        .json(&serde_json::json!({ "model": cfg.model }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Ollama: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(status_error(resp.status(), WHAT, &url, PROTOCOL));
+    }
+    let show: ShowResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid response: {e}"))?;
+    Ok(context_from_show(&show))
+}
+
+fn context_from_show(show: &ShowResponse) -> Option<u32> {
+    show.model_info
+        .as_ref()?
+        .iter()
+        .find(|(k, _)| k.ends_with(".context_length"))
+        .and_then(|(_, v)| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+}
+
+/// JSON schema for an array of at most `max_items` strings.
+fn string_list_schema(max_items: usize) -> serde_json::Value {
+    serde_json::json!({
+        "type": "array",
+        "items": { "type": "string" },
+        "maxItems": max_items,
+    })
+}
+
+async fn generate(
+    cfg: &AiConfig,
+    prompt: String,
+    format: Option<serde_json::Value>,
+    timeout_secs: u64,
+) -> Result<String, (Option<reqwest::StatusCode>, String)> {
     let url = format!("{}/api/generate", cfg.local_url());
     let body = GenerateRequest {
         model: &cfg.model,
         prompt,
         stream: false,
+        format,
+        options: Options {
+            num_ctx: context_tokens(cfg).await,
+        },
     };
 
-    let resp = http_client(timeout_secs)?
+    let resp = http_client(timeout_secs)
+        .map_err(|e| (None, e))?
         .post(&url)
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Failed to reach Ollama: {e}"))?;
+        .map_err(|e| (None, format!("Failed to reach Ollama: {e}")))?;
 
-    if !resp.status().is_success() {
-        return Err(status_error(resp.status(), WHAT, &url, PROTOCOL));
+    let status = resp.status();
+    if !status.is_success() {
+        return Err((Some(status), status_error(status, WHAT, &url, PROTOCOL)));
     }
 
     let result: GenerateResponse = resp
         .json()
         .await
-        .map_err(|e| format!("Invalid response: {e}"))?;
+        .map_err(|e| (None, format!("Invalid response: {e}")))?;
 
     Ok(result.response.trim().to_string())
 }
 
-pub async fn complete_stream(
+pub async fn complete(cfg: &AiConfig, prompt: String, timeout_secs: u64) -> Result<String, String> {
+    generate(cfg, prompt, None, timeout_secs)
+        .await
+        .map_err(|(_, e)| e)
+}
+
+/// Like `complete`, with the answer constrained to a JSON string array. An
+/// Ollama too old for schema `format` answers 400; it then gets one retry
+/// without it, and the prompt alone has to do.
+pub async fn complete_json_list(
     cfg: &AiConfig,
     prompt: String,
+    max_items: usize,
     timeout_secs: u64,
-    on_token: &Channel<String>,
 ) -> Result<String, String> {
-    let url = format!("{}/api/generate", cfg.local_url());
-    let body = GenerateRequest {
-        model: &cfg.model,
-        prompt,
-        stream: true,
-    };
-
-    let mut resp = http_client(timeout_secs)?
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach Ollama: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(status_error(resp.status(), WHAT, &url, PROTOCOL));
-    }
-
-    let mut full = String::new();
-    read_ndjson_lines(&mut resp, |line| {
-        if let Ok(chunk) = serde_json::from_str::<GenerateStreamChunk>(line) {
-            if !chunk.response.is_empty() {
-                full.push_str(&chunk.response);
-                let _ = on_token.send(chunk.response);
-            }
+    let schema = string_list_schema(max_items);
+    match generate(cfg, prompt.clone(), Some(schema), timeout_secs).await {
+        Ok(text) => Ok(text),
+        Err((Some(reqwest::StatusCode::BAD_REQUEST), _)) => {
+            complete(cfg, prompt, timeout_secs).await
         }
-    })
-    .await?;
-
-    Ok(full.trim().to_string())
+        Err((_, e)) => Err(e),
+    }
 }
 
 pub async fn chat_stream(
@@ -241,6 +291,9 @@ pub async fn chat_stream(
         model: &cfg.model,
         messages,
         stream: true,
+        options: Options {
+            num_ctx: context_tokens(cfg).await,
+        },
     };
 
     let mut resp = http_client(timeout_secs)?
@@ -320,6 +373,68 @@ mod tests {
         );
         let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["llama3.2:latest", "mistral", "phi3:mini"]);
+    }
+
+    #[test]
+    fn reads_the_context_window_from_an_architecture_specific_key() {
+        let show: ShowResponse = serde_json::from_str(
+            r#"{"model_info":{"general.architecture":"llama","llama.context_length":131072}}"#,
+        )
+        .unwrap();
+        assert_eq!(context_from_show(&show), Some(131072));
+    }
+
+    #[test]
+    fn reports_no_context_window_when_ollama_does_not_say() {
+        let show: ShowResponse = serde_json::from_str("{}").unwrap();
+        assert_eq!(context_from_show(&show), None);
+        let show: ShowResponse =
+            serde_json::from_str(r#"{"model_info":{"general.architecture":"llama"}}"#).unwrap();
+        assert_eq!(context_from_show(&show), None);
+    }
+
+    #[test]
+    fn generate_body_carries_num_ctx_and_the_schema() {
+        let body = GenerateRequest {
+            model: "llama3.2",
+            prompt: "p".to_string(),
+            stream: false,
+            format: Some(string_list_schema(7)),
+            options: Options { num_ctx: 16384 },
+        };
+        let json = serde_json::to_value(&body).unwrap();
+        assert_eq!(json["options"]["num_ctx"], 16384);
+        assert_eq!(json["format"]["type"], "array");
+        assert_eq!(json["format"]["items"]["type"], "string");
+        assert_eq!(json["format"]["maxItems"], 7);
+    }
+
+    #[test]
+    fn generate_body_omits_format_for_free_text() {
+        let body = GenerateRequest {
+            model: "llama3.2",
+            prompt: "p".to_string(),
+            stream: false,
+            format: None,
+            options: Options { num_ctx: 8192 },
+        };
+        let json = serde_json::to_value(&body).unwrap();
+        assert!(json.get("format").is_none());
+        assert_eq!(json["options"]["num_ctx"], 8192);
+    }
+
+    #[test]
+    fn chat_body_uses_the_same_num_ctx_so_ollama_does_not_reload() {
+        let body = ChatRequest {
+            model: "llama3.2",
+            messages: vec![],
+            stream: true,
+            options: Options { num_ctx: 16384 },
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap()["options"]["num_ctx"],
+            16384
+        );
     }
 
     #[test]

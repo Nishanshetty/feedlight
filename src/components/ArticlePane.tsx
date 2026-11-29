@@ -103,8 +103,6 @@ type LinkPreviewCard = LinkPreviewData & {
   domain: string;
 };
 
-type SummarizeState = "idle" | "loading" | "done" | "error";
-
 type ChatMessageEntry = { role: "user" | "assistant"; content: string };
 
 type ChatControls = {
@@ -112,9 +110,10 @@ type ChatControls = {
   onToggle: () => void;
 };
 
-type SummarizeControls = {
-  state: SummarizeState;
-  onSummarize: () => void;
+type KeyPointsControls = {
+  loading: boolean;
+  hasPoints: boolean;
+  onGenerate: () => void;
 };
 
 type SaveControls = {
@@ -366,7 +365,7 @@ function PaneHeader({
   onClose,
   onMinimize,
   speech,
-  summarize,
+  keyPoints,
   chat,
   settings,
   highlights,
@@ -377,7 +376,7 @@ function PaneHeader({
   onClose: () => void;
   onMinimize?: () => void;
   speech?: SpeechControls;
-  summarize?: SummarizeControls;
+  keyPoints?: KeyPointsControls;
   chat?: ChatControls;
   settings?: ReaderSettings;
   highlights?: HighlightControls;
@@ -487,20 +486,20 @@ function PaneHeader({
         </button>
       )}
 
-      {/* Summarize button */}
-      {summarize && (
+      {/* Key points button */}
+      {keyPoints && (
         <button
-          onClick={
-            summarize.state === "idle" || summarize.state === "error"
-              ? summarize.onSummarize
-              : undefined
+          onClick={keyPoints.loading ? undefined : keyPoints.onGenerate}
+          disabled={keyPoints.loading}
+          aria-label={
+            keyPoints.hasPoints ? "Regenerate key points" : "Get key points"
           }
-          disabled={summarize.state === "loading"}
-          aria-label="Summarize article"
-          title="Summarize with the local model"
+          title={
+            keyPoints.hasPoints ? "Regenerate key points" : "Get key points"
+          }
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-reader-text-muted transition-colors hover:bg-reader-hover hover:text-reader-text disabled:opacity-40"
         >
-          {summarize.state === "loading" ? (
+          {keyPoints.loading ? (
             <svg
               className="h-3.5 w-3.5 animate-spin"
               fill="none"
@@ -1198,11 +1197,7 @@ export default function ArticlePane({
   const titleRef = useRef<HTMLHeadingElement>(null);
   const articleContentRef = useRef<HTMLDivElement>(null);
 
-  // Local AI summarize state
   const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
-  const [summarizeState, setSummarizeState] = useState<SummarizeState>("idle");
-  const [summary, setSummary] = useState<string | null>(null);
-  const [summaryError, setSummaryError] = useState<string | null>(null);
 
   // Chat state
   const { chatOpen, setChatOpen, minimized, setMinimized, chatSlot } =
@@ -1232,10 +1227,15 @@ export default function ArticlePane({
     "idle",
   );
 
-  // Key takeaways
+  // Key points
   const [takeaways, setTakeaways] = useState<string[] | null>(null);
   const [takeawaysLoading, setTakeawaysLoading] = useState(false);
-  const [takeawaysOpen, setTakeawaysOpen] = useState(false);
+  const [takeawaysOpen, setTakeawaysOpen] = useState(true);
+  const [takeawaysError, setTakeawaysError] = useState<string | null>(null);
+  // Bumped by every key-points run and every article change. A run whose
+  // number is no longer current drops its result, so an answer for one
+  // article can never land on the next.
+  const takeawaysRunRef = useRef(0);
 
   // Link hover previews
   const [linkPreview, setLinkPreview] = useState<LinkPreviewCard | null>(null);
@@ -1574,9 +1574,6 @@ export default function ArticlePane({
     restoredRef.current = false;
     scrollRef.current?.scrollTo({ top: 0 });
     stopSpeech();
-    setSummarizeState("idle");
-    setSummary(null);
-    setSummaryError(null);
     setChatOpen(false);
     setChatMessages([]);
     setChatLoading(false);
@@ -1585,9 +1582,11 @@ export default function ArticlePane({
     setSuggestionsLoading(false);
     setSelToolbar(null);
     setPendingQuote(null);
+    takeawaysRunRef.current++;
     setTakeaways(null);
     setTakeawaysLoading(false);
-    setTakeawaysOpen(false);
+    setTakeawaysOpen(true);
+    setTakeawaysError(null);
     setLinkPreview(null);
     hoverUrlRef.current = null;
   }, [url]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1688,56 +1687,71 @@ export default function ArticlePane({
       .catch(() => {});
   }, [itemId]);
 
-  // Auto-generate key takeaways in the background once the article is extracted.
-  // Cached per item (keyed by itemId) so reopening the same article reuses them;
-  // a model change invalidates the cache and regenerates.
-  useEffect(() => {
+  /**
+   * Shows the key points for the open article. `open` (on load) uses the saved
+   * ones if they exist and otherwise generates them only when that happens
+   * automatically: Local provider with the setting on. `generate` (the ✦
+   * button, Retry) always asks the model.
+   */
+  async function runKeyPoints(mode: "open" | "generate") {
     if (isYT || result.state !== "ok" || !aiSettings?.enabled) return;
-    let stale = false;
-    setTakeaways(null);
-    setTakeawaysOpen(false);
-    setTakeawaysLoading(true);
-
+    const run = ++takeawaysRunRef.current;
+    const isCurrent = () => takeawaysRunRef.current === run;
     const config = aiConfig(aiSettings);
+    setTakeawaysError(null);
 
-    (async () => {
+    if (mode === "open") {
+      setTakeaways(null);
+      setTakeawaysLoading(false);
       if (itemId) {
         try {
           const cached = await getItemTakeaways(itemId);
+          if (!isCurrent()) return;
           if (
             cached &&
             cached.model === config.model &&
             cached.takeaways.length > 0
           ) {
-            if (!stale) {
-              setTakeaways(cached.takeaways);
-              setTakeawaysLoading(false);
-            }
+            setTakeaways(cached.takeaways);
             return;
           }
         } catch {
           /* fall through to generation */
         }
       }
+      const automatic =
+        aiSettings.provider === "local" && aiSettings.autoKeyPoints;
+      if (!automatic) return;
+    }
 
-      const text = getParagraphs(result.content).join(" ");
-      try {
-        const t = await invoke<string[]>("key_takeaways", { config, text });
-        if (!stale && t.length > 0) {
-          setTakeaways(t);
-          if (itemId) setItemTakeaways(itemId, t, config.model).catch(() => {});
-        }
-      } catch {
-        /* ambient feature: fail silently */
-      } finally {
-        if (!stale) setTakeawaysLoading(false);
+    setTakeawaysLoading(true);
+    const text = getParagraphs(result.content).join("\n\n");
+    try {
+      const points = await invoke<string[]>("key_takeaways", {
+        config,
+        title: result.title || null,
+        text,
+      });
+      if (!isCurrent()) return;
+      if (points.length === 0) {
+        setTakeawaysError("The model returned no key points.");
+        return;
       }
-    })();
+      setTakeaways(points);
+      setTakeawaysOpen(true);
+      if (itemId) {
+        setItemTakeaways(itemId, points, config.model).catch(() => {});
+      }
+    } catch (err) {
+      if (isCurrent()) setTakeawaysError(String(err));
+    } finally {
+      if (isCurrent()) setTakeawaysLoading(false);
+    }
+  }
 
-    return () => {
-      stale = true;
-    };
-  }, [result, aiSettings, isYT, itemId]);
+  useEffect(() => {
+    void runKeyPoints("open");
+  }, [result, aiSettings, isYT, itemId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Ambient accent: dominant hue of the article's first image
   useEffect(() => {
@@ -2041,31 +2055,13 @@ export default function ArticlePane({
         }
       : undefined;
 
-  async function handleSummarize() {
-    if (!aiSettings || result.state !== "ok") return;
-    setSummarizeState("loading");
-    setSummary(null);
-    setSummaryError(null);
-    const text = getParagraphs(result.content).join(" ");
-    const onToken = new Channel<string>();
-    onToken.onmessage = (tok) => setSummary((s) => (s ?? "") + tok);
-    try {
-      const out = await invoke<string>("summarize_article", {
-        config: aiConfig(aiSettings),
-        text,
-        onToken,
-      });
-      setSummary(out);
-      setSummarizeState("done");
-    } catch (err) {
-      setSummaryError(String(err));
-      setSummarizeState("error");
-    }
-  }
-
-  const summarizeControls: SummarizeControls | undefined =
+  const keyPointsControls: KeyPointsControls | undefined =
     !isYT && result.state === "ok" && aiSettings?.enabled
-      ? { state: summarizeState, onSummarize: handleSummarize }
+      ? {
+          loading: takeawaysLoading,
+          hasPoints: takeaways !== null,
+          onGenerate: () => void runKeyPoints("generate"),
+        }
       : undefined;
 
   async function fetchSuggestions(
@@ -2474,7 +2470,7 @@ export default function ArticlePane({
           onClose={onClose}
           onMinimize={() => setMinimized(true)}
           speech={speechControls}
-          summarize={summarizeControls}
+          keyPoints={keyPointsControls}
           chat={chatControls}
           save={saveControls}
           settings={isYT ? undefined : settingsControls}
@@ -2538,69 +2534,30 @@ export default function ArticlePane({
             <div
               className={`mx-auto px-reading-margin-mobile py-stack-lg transition-all md:px-16 ${columnWidth === "narrow" ? "max-w-md" : columnWidth === "wide" ? "max-w-5xl" : "max-w-reading"} ${fontFamily === "sans" ? "font-reader-sans" : fontFamily === "mono" ? "font-reader-mono" : "font-reader-serif"} ${lineHeight === "compact" ? "leading-normal" : lineHeight === "roomy" ? "leading-loose" : "leading-relaxed"}`}
             >
-              {/* Summary card */}
-              {summarizeState === "loading" && summary === null && (
-                <div className="mb-6 rounded border border-reader-border bg-reader-hover/40 px-5 py-4 animate-pulse">
-                  <div className="h-3 w-1/3 rounded bg-reader-hover mb-3" />
-                  <div className="space-y-2">
-                    <div className="h-2.5 rounded bg-reader-hover w-full" />
-                    <div className="h-2.5 rounded bg-reader-hover w-5/6" />
-                    <div className="h-2.5 rounded bg-reader-hover w-4/6" />
-                  </div>
-                </div>
-              )}
-              {summary !== null && (
-                <div className="mb-6 rounded border border-reader-border bg-reader-hover/40 px-5 py-4">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-ui-small font-label font-bold uppercase tracking-[0.14em] text-reader-text-muted">
-                      {summarizeState === "loading" ? "Summarizing" : "Summary"}{" "}
-                      · {aiSettings && aiConfig(aiSettings).model}
-                    </span>
-                    {summarizeState === "done" && (
-                      <button
-                        onClick={() => {
-                          setSummarizeState("idle");
-                          setSummary(null);
-                        }}
-                        className="text-reader-text-muted hover:text-reader-text transition-colors"
-                        aria-label="Dismiss summary"
-                      >
-                        <svg
-                          className="h-3.5 w-3.5"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={2}
-                            d="M6 18L18 6M6 6l12 12"
-                          />
-                        </svg>
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-sm font-body leading-relaxed text-reader-text">
-                    {summary}
-                  </p>
-                </div>
-              )}
-              {summarizeState === "error" && summaryError && (
-                <div className="mb-6 rounded border border-reader-border bg-reader-hover/40 px-5 py-4">
-                  <p className="text-ui-small font-body text-reader-text-muted">
-                    Could not summarize: {summaryError}
-                  </p>
-                </div>
-              )}
-
-              {/* Key takeaways */}
-              {(takeawaysLoading || takeaways) && (
+              {/* Key points */}
+              {(takeawaysLoading || takeaways || takeawaysError) && (
                 <div className="mb-8 rounded border border-reader-border bg-reader-hover/40 px-4 py-3">
                   {takeawaysLoading ? (
                     <span className="text-ui-small font-label font-bold uppercase tracking-[0.14em] text-reader-text-muted animate-pulse">
                       ✦ Key points · generating…
                     </span>
+                  ) : takeawaysError ? (
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-ui-small font-label font-bold uppercase tracking-[0.14em] text-reader-text-muted">
+                          ✦ Couldn't generate key points
+                        </p>
+                        <p className="mt-1 text-ui-small font-body text-reader-text-muted break-words">
+                          {takeawaysError}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => void runKeyPoints("generate")}
+                        className="shrink-0 text-ui-small font-label font-bold uppercase tracking-[0.14em] text-reader-primary hover:underline"
+                      >
+                        Retry
+                      </button>
+                    </div>
                   ) : (
                     <>
                       <button

@@ -269,6 +269,7 @@ function AiSection() {
     localApiUrl: "http://localhost:11434",
     localModel: "llama3.2",
     geminiModel: GEMINI_DEFAULT_MODEL,
+    autoKeyPoints: true,
   });
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [checkState, setCheckState] = useState<AiCheckState>("idle");
@@ -339,7 +340,7 @@ function AiSection() {
       // Saving a key is only half the action. Verify it against the provider
       // right away, so the verdict lands in the ✓/✗ line instead of waiting
       // for a Test click — and so a wrong key is visible before an article is
-      // opened and the summary silently fails.
+      // opened and its key points fail.
       await checkConnection();
     } catch {
       setKeySaveState("error");
@@ -356,7 +357,7 @@ function AiSection() {
       setKeySaveState("saved");
       setTimeout(() => setKeySaveState("idle"), 2000);
       // Same reasoning as saving: an instance that does need a key now fails
-      // visibly, rather than at the next summary request.
+      // visibly, rather than at the next key points request.
       await checkConnection();
     } catch {
       setKeySaveState("error");
@@ -470,7 +471,7 @@ function AiSection() {
             Enable AI Features
           </p>
           <p className="text-xs font-body text-on-surface-variant mt-0.5">
-            Adds summaries, key takeaways, article chat and the daily digest.
+            Adds key points, article chat and the daily digest.
           </p>
         </div>
         <button
@@ -506,6 +507,37 @@ function AiSection() {
           </button>
         ))}
       </div>
+
+      {/* Automatic key points (Local only) */}
+      {settings.provider === "local" ? (
+        <div className="border border-outline-variant p-5 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-headline font-semibold text-on-surface">
+              Generate key points automatically
+            </p>
+            <p className="text-xs font-body text-on-surface-variant mt-0.5">
+              Runs on your local model when you open an article. Turn it off to
+              generate them only with the ✦ button.
+            </p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={settings.autoKeyPoints}
+            aria-label="Generate key points automatically"
+            onClick={() => update({ autoKeyPoints: !settings.autoKeyPoints })}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 ${settings.autoKeyPoints ? "bg-primary" : "bg-outline/30"}`}
+          >
+            <span
+              className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow ring-0 transition-transform duration-200 ${settings.autoKeyPoints ? "translate-x-5" : "translate-x-0"}`}
+            />
+          </button>
+        </div>
+      ) : (
+        <p className="text-xs font-body text-on-surface-variant">
+          With Gemini, key points are generated only when you click ✦ in the
+          reader, so no article is sent without you asking.
+        </p>
+      )}
 
       {/* Provider config */}
       <div className="border border-outline-variant p-5 space-y-4">

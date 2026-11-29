@@ -1,7 +1,7 @@
 //! AI features, split into *what to ask* (this file) and *who to ask*
 //! (`provider` + one module per backend). Prompts live here and here only, so
-//! adding a provider means implementing the three functions in `provider.rs` —
-//! not restating six prompts.
+//! adding a provider means implementing the functions in `provider.rs` — not
+//! restating every prompt.
 
 mod gemini;
 mod ollama;
@@ -54,23 +54,6 @@ pub async fn check_gemini(config: AiConfig) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn summarize_article(
-    config: AiConfig,
-    text: String,
-    on_token: Channel<String>,
-) -> Result<String, String> {
-    // Truncate to keep prompt manageable for smaller models
-    let truncated: String = text.chars().take(4000).collect();
-
-    let prompt = format!(
-        "Summarize the following article in 3-5 sentences. Be concise and factual. \
-Do not begin with \"This article\" or \"The article\". Just give the summary.\n\n---\n{truncated}"
-    );
-
-    provider::complete_stream(&config, prompt, 120, &on_token).await
-}
-
-#[tauri::command]
 pub async fn chat_article(
     config: AiConfig,
     article_text: String,
@@ -120,24 +103,117 @@ Example: [\"What caused X?\", \"How does Y work?\", \"What is the impact of Z?\"
     Ok(questions.into_iter().take(3).collect())
 }
 
+/// Most key points an article gets. A short article needs two or three; past
+/// seven a list stops being a summary and becomes the article in fragments.
+const MAX_KEY_POINTS: usize = 7;
+
+/// Tokens kept free for the instructions and the answer when sizing the
+/// article to the model's context window.
+const PROMPT_RESERVE_TOKENS: u32 = 1024;
+
+/// Characters per token assumed when sizing text. English averages about four;
+/// three leaves room for languages that tokenize less efficiently.
+const CHARS_PER_TOKEN: usize = 3;
+
+/// How many characters of article fit in a context of `context_tokens`.
+fn article_budget_chars(context_tokens: u32) -> usize {
+    let usable = context_tokens
+        .saturating_sub(PROMPT_RESERVE_TOKENS)
+        .max(1024);
+    usable as usize * CHARS_PER_TOKEN
+}
+
+/// The article as the model gets it: whole when it fits, otherwise its opening
+/// three quarters and closing quarter of the budget, so the conclusion is never
+/// the part that's lost.
+fn fit_text(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let head_len = max_chars * 3 / 4;
+    let tail_len = max_chars - head_len;
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text.chars().skip(total - tail_len).collect();
+    format!("{head}\n\n[…]\n\n{tail}")
+}
+
+/// One key point as plain text. Models add list markers and Markdown emphasis
+/// even when told not to, and the card shows text as is.
+fn clean_point(raw: &str) -> String {
+    let mut t = raw
+        .trim()
+        .trim_start_matches(['-', '\u{2022}', '\u{2013}', '*', ' '])
+        .trim_start();
+    // "1. " or "1) " numbering, but not a sentence that starts with a number.
+    let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 {
+        let rest = &t[digits..];
+        if let Some(after) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            t = after.trim_start();
+        }
+    }
+    let t = t
+        .replace("**", "")
+        .replace("__", "")
+        .replace(['*', '`'], "");
+    // A lone `_` that opens or closes a word is emphasis; one inside a word
+    // (snake_case) is kept.
+    let chars: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '_' {
+            let before = i.checked_sub(1).map(|j| chars[j]);
+            let after = chars.get(i + 1).copied();
+            let inside = before.is_some_and(char::is_alphanumeric)
+                && after.is_some_and(char::is_alphanumeric);
+            if !inside {
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn key_points_prompt(title: Option<&str>, article: &str) -> String {
+    let title_line = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("Title: {t}\n\n"))
+        .unwrap_or_default();
+    // Instructions come after the article: if a server still cuts the prompt
+    // to fit its context, it drops the start, and the task survives.
+    format!(
+        "{title_line}Article:\n{article}\n\n---\n\
+List the key points of the article above. Use as many as the article needs, \
+from 2 to {MAX_KEY_POINTS}: a short article may need only 2 or 3. Never pad the list or repeat a point. \
+Each key point is one crisp, factual sentence in plain text, with no Markdown. \
+Write in the same language as the article. \
+Return ONLY a JSON array of strings, with no explanation before or after it."
+    )
+}
+
+/// Key points for the reader's card. The article goes in whole when the
+/// model's context allows; see `fit_text` for when it doesn't.
 #[tauri::command]
-pub async fn key_takeaways(config: AiConfig, text: String) -> Result<Vec<String>, String> {
-    let truncated: String = text.chars().take(4000).collect();
+pub async fn key_takeaways(
+    config: AiConfig,
+    title: Option<String>,
+    text: String,
+) -> Result<Vec<String>, String> {
+    let context = provider::context_tokens(&config).await;
+    let article = fit_text(&text, article_budget_chars(context));
+    let prompt = key_points_prompt(title.as_deref(), &article);
 
-    let prompt = format!(
-        "Article:\n{truncated}\n\n\
-Extract exactly 3 key takeaways from this article. Each must be one crisp, factual sentence. \
-Return ONLY a JSON array of 3 strings, no explanation, no markdown. \
-Example: [\"First takeaway.\", \"Second takeaway.\", \"Third takeaway.\"]"
-    );
+    let raw = provider::complete_json_list(&config, prompt, MAX_KEY_POINTS, 180).await?;
+    let points = provider::parse_json_array(&raw, "key points")?;
 
-    let raw = provider::complete(&config, prompt, 120).await?;
-    let takeaways = provider::parse_json_array(&raw, "takeaways")?;
-
-    Ok(takeaways
-        .into_iter()
-        .filter(|t| !t.trim().is_empty())
-        .take(3)
+    Ok(points
+        .iter()
+        .map(|p| clean_point(p))
+        .filter(|p| !p.is_empty())
+        .take(MAX_KEY_POINTS)
         .collect())
 }
 
@@ -217,4 +293,99 @@ pub async fn generate_discover_queries(
         .filter(|q| !q.trim().is_empty())
         .take(5)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_that_fits_is_sent_whole() {
+        let text = "a".repeat(100);
+        assert_eq!(fit_text(&text, 100), text);
+    }
+
+    #[test]
+    fn a_long_text_keeps_its_beginning_and_its_end() {
+        let text = format!("{}{}{}", "B".repeat(600), "m".repeat(1000), "E".repeat(400));
+        let fitted = fit_text(&text, 400);
+        assert!(fitted.starts_with(&"B".repeat(300)));
+        assert!(fitted.ends_with(&"E".repeat(100)));
+        assert!(fitted.contains("[…]"));
+        assert!(!fitted.contains('m'));
+    }
+
+    #[test]
+    fn fitting_counts_characters_not_bytes() {
+        let text = "é".repeat(10);
+        assert_eq!(fit_text(&text, 10), text);
+        assert_eq!(fit_text(&text, 8).chars().filter(|&c| c == 'é').count(), 8);
+    }
+
+    #[test]
+    fn the_budget_leaves_room_for_the_prompt() {
+        assert_eq!(article_budget_chars(16384), (16384 - 1024) * 3);
+        assert_eq!(article_budget_chars(8192), (8192 - 1024) * 3);
+        // A tiny or unknown window still leaves something to work with.
+        assert_eq!(article_budget_chars(512), 1024 * 3);
+    }
+
+    #[test]
+    fn clean_point_removes_markdown_emphasis_and_code_marks() {
+        assert_eq!(
+            clean_point("**Rates** rose by *half* a point in `Q3`."),
+            "Rates rose by half a point in Q3."
+        );
+        assert_eq!(
+            clean_point("_Very_ __important__ news."),
+            "Very important news."
+        );
+    }
+
+    #[test]
+    fn clean_point_keeps_underscores_inside_words() {
+        assert_eq!(
+            clean_point("The snake_case name stays."),
+            "The snake_case name stays."
+        );
+    }
+
+    #[test]
+    fn clean_point_strips_list_markers_but_not_leading_numbers() {
+        assert_eq!(clean_point("- First point."), "First point.");
+        assert_eq!(clean_point("\u{2022} Second point."), "Second point.");
+        assert_eq!(clean_point("3. Third point."), "Third point.");
+        assert_eq!(clean_point("2) Fourth point."), "Fourth point.");
+        assert_eq!(
+            clean_point("2026 was a record year."),
+            "2026 was a record year."
+        );
+        assert_eq!(
+            clean_point("3.5% growth expected."),
+            "3.5% growth expected."
+        );
+    }
+
+    #[test]
+    fn clean_point_of_markup_only_is_empty() {
+        assert_eq!(clean_point("  ** **  "), "");
+    }
+
+    #[test]
+    fn the_prompt_puts_instructions_after_the_article_and_includes_the_title() {
+        let prompt = key_points_prompt(Some("  Big News  "), "Body text.");
+        assert!(prompt.starts_with("Title: Big News\n\nArticle:\nBody text."));
+        let body = prompt.find("Body text.").unwrap();
+        let task = prompt.find("List the key points").unwrap();
+        assert!(task > body);
+        assert!(prompt.contains("from 2 to 7"));
+        assert!(prompt.contains("same language as the article"));
+        assert!(prompt.contains("no Markdown"));
+    }
+
+    #[test]
+    fn the_prompt_has_no_title_line_without_a_title() {
+        assert!(key_points_prompt(None, "x").starts_with("Article:"));
+        assert!(key_points_prompt(Some("   "), "x").starts_with("Article:"));
+    }
 }

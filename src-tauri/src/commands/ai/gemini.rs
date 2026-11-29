@@ -43,6 +43,17 @@ struct GenerateRequest {
     contents: Vec<Content>,
     #[serde(skip_serializing_if = "Option::is_none")]
     system_instruction: Option<SystemInstruction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_config: Option<GenerationConfig>,
+}
+
+/// Structured output: with a MIME type and schema set, Gemini answers with JSON
+/// that matches the schema instead of prose around it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerationConfig {
+    response_mime_type: &'static str,
+    response_schema: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +168,7 @@ fn build_body(system: Option<String>, contents: Vec<Content>) -> GenerateRequest
         system_instruction: system.map(|text| SystemInstruction {
             parts: vec![Part { text }],
         }),
+        generation_config: None,
     }
 }
 
@@ -254,10 +266,13 @@ async fn stream_request(
 
 // ── Provider surface ─────────────────────────────────────────────────────────
 
-pub async fn complete(cfg: &AiConfig, prompt: String, timeout_secs: u64) -> Result<String, String> {
+async fn generate(
+    cfg: &AiConfig,
+    body: GenerateRequest,
+    timeout_secs: u64,
+) -> Result<String, String> {
     let key = api_key()?;
     let url = format!("{API_BASE}/models/{}:generateContent", cfg.model);
-    let body = build_body(None, vec![user_turn(prompt)]);
 
     let resp = client(timeout_secs)?
         .post(&url)
@@ -282,14 +297,31 @@ pub async fn complete(cfg: &AiConfig, prompt: String, timeout_secs: u64) -> Resu
     Ok(text.trim().to_string())
 }
 
-pub async fn complete_stream(
+pub async fn complete(cfg: &AiConfig, prompt: String, timeout_secs: u64) -> Result<String, String> {
+    generate(cfg, build_body(None, vec![user_turn(prompt)]), timeout_secs).await
+}
+
+/// Like `complete`, with the answer constrained to a JSON string array.
+pub async fn complete_json_list(
     cfg: &AiConfig,
     prompt: String,
+    max_items: usize,
     timeout_secs: u64,
-    on_token: &Channel<String>,
 ) -> Result<String, String> {
-    let body = build_body(None, vec![user_turn(prompt)]);
-    stream_request(cfg, body, timeout_secs, on_token).await
+    generate(cfg, json_list_body(prompt, max_items), timeout_secs).await
+}
+
+fn json_list_body(prompt: String, max_items: usize) -> GenerateRequest {
+    let mut body = build_body(None, vec![user_turn(prompt)]);
+    body.generation_config = Some(GenerationConfig {
+        response_mime_type: "application/json",
+        response_schema: serde_json::json!({
+            "type": "ARRAY",
+            "items": { "type": "STRING" },
+            "maxItems": max_items,
+        }),
+    });
+    body
 }
 
 pub async fn chat_stream(
@@ -317,4 +349,28 @@ pub async fn chat_stream(
 
     let body = build_body(Some(system), contents);
     stream_request(cfg, body, timeout_secs, on_token).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_list_body_asks_for_a_string_array() {
+        let json = serde_json::to_value(json_list_body("p".to_string(), 7)).unwrap();
+        let config = &json["generationConfig"];
+        assert_eq!(config["responseMimeType"], "application/json");
+        assert_eq!(config["responseSchema"]["type"], "ARRAY");
+        assert_eq!(config["responseSchema"]["items"]["type"], "STRING");
+        assert_eq!(config["responseSchema"]["maxItems"], 7);
+        assert_eq!(json["contents"][0]["parts"][0]["text"], "p");
+    }
+
+    #[test]
+    fn plain_bodies_send_no_generation_config() {
+        let json =
+            serde_json::to_value(build_body(None, vec![user_turn("p".to_string())])).unwrap();
+        assert!(json.get("generationConfig").is_none());
+        assert!(json.get("systemInstruction").is_none());
+    }
 }

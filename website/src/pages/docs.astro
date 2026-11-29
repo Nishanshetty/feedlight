@@ -411,13 +411,13 @@ npm run tauri build    # production .dmg + .app</code></pre>
         <h3>What you get</h3>
         <p>Once enabled, the reader gains these tools:</p>
         <ul>
-          <li><strong>Summarize</strong> (✦ in the reader header) — a streamed summary with automatic key takeaways.</li>
+          <li><strong>Key points</strong> — the main points of the article in a short list at the top, as many as the article needs. With a Local provider they appear on their own when you open an article (you can turn that off in Settings → AI); with Gemini, click ✦ in the reader header. Click ✦ again to regenerate them.</li>
           <li><strong>Ask</strong> — open a chat panel and ask questions about the article, with suggested questions to get going.</li>
           <li><strong>Explain / Ask from a selection</strong> — select text and choose <strong>Explain</strong> for an instant explanation, or <strong>Ask</strong> to quote it into a question.</li>
         </ul>
         <figure>
-          <img src={`${base}/screenshots/summary.webp`} alt="AI summary with key points" loading="lazy" />
-          <figcaption>AI summary and chat — with a Local provider, generated on your own machine.</figcaption>
+          <img src={`${base}/screenshots/summary.webp`} alt="AI key points and chat" loading="lazy" />
+          <figcaption>Key points and chat — with a Local provider, generated on your own machine.</figcaption>
         </figure>
 
         <!-- ════════════════════ DIGEST ════════════════════ -->
@@ -480,7 +480,7 @@ npm run tauri build    # production .dmg + .app</code></pre>
               <tr><td>Read Aloud</td><td>Voice engine</td><td>Choose <strong>System</strong> (free, offline), <strong>Google</strong> Cloud voices, or <strong>ElevenLabs</strong>.</td></tr>
               <tr><td>Read Aloud</td><td>API Key</td><td>A Google Cloud or ElevenLabs key, for the engine you chose. Stored in the macOS keychain.</td></tr>
               <tr><td>Read Aloud</td><td>Voice</td><td>Pick any available voice for the engine you chose (Google defaults to <code>en-US-Neural2-F</code>).</td></tr>
-              <tr><td>AI</td><td>Enable AI Features</td><td>Turns on summaries, key takeaways, article chat, and the digest.</td></tr>
+              <tr><td>AI</td><td>Enable AI Features</td><td>Turns on key points, article chat, and the digest. With a Local provider, <em>Generate key points automatically</em> controls whether they appear as soon as an article opens.</td></tr>
               <tr><td>AI</td><td>Provider</td><td><strong>Local</strong> (your machine, private) or <strong>Gemini</strong> (Google, your API key).</td></tr>
               <tr><td>AI</td><td>Protocol</td><td>For Local: <strong>Ollama</strong> or <strong>OpenAI-compatible</strong> (llama.cpp, vLLM, LM Studio).</td></tr>
               <tr><td>AI</td><td>Local API URL</td><td>Where your model server listens. On the OpenAI-compatible protocol <code>/v1</code> is added when the URL has no path of its own.</td></tr>

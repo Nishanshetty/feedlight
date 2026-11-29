@@ -19,7 +19,7 @@ A local-first RSS reader for macOS. No accounts, no servers, no subscriptions �
 - **Resume reading** — scroll position is remembered per article; cards show a progress line and reopening picks up where you left off
 - **Article reader** — distraction-free reading pane powered by Mozilla Readability (same engine as Firefox Reader View), with reading progress bar, read-time estimate, link hover previews, and a per-article accent color drawn from the lead image
 - **Text to Speech** — paragraph-by-paragraph read-aloud via Google Cloud TTS (Neural2 voice), with playback speed control and click-a-paragraph to jump
-- **AI features** — streamed article summaries, automatic key takeaways, chat about any article with suggested questions, and select-text Explain/Ask — powered by a model running on your own machine — [Ollama](https://ollama.com) or any OpenAI-compatible server such as llama.cpp or LM Studio (fully private, no cloud required) — or by [Gemini](https://aistudio.google.com/apikey) with your own API key
+- **AI features** — key points for every article, chat about any article with suggested questions, and select-text Explain/Ask — powered by a model running on your own machine — [Ollama](https://ollama.com) or any OpenAI-compatible server such as llama.cpp or LM Studio (fully private, no cloud required) — or by [Gemini](https://aistudio.google.com/apikey) with your own API key
 - **Discover** — AI-generated search queries based on your subscriptions surface fresh articles from outside your feeds (requires AI to be enabled)
 - **Background refresh** — feeds refresh automatically every 15 minutes in Rust; no browser tab needed
 - **OPML import/export** — migrate from Feedly, Inoreader, or any other reader instantly

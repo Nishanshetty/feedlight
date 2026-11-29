@@ -202,6 +202,12 @@ export type AiSettings = {
   localApiUrl: string;
   localModel: string;
   geminiModel: string;
+  /**
+   * Generate key points as soon as an article opens. Applies to the Local
+   * provider only: with Gemini that would send every opened article to Google,
+   * so there they are only generated when the reader asks.
+   */
+  autoKeyPoints: boolean;
 };
 
 export const GEMINI_DEFAULT_MODEL = "gemini-3.6-flash";
@@ -213,6 +219,7 @@ const AI_DEFAULTS: AiSettings = {
   localApiUrl: "http://localhost:11434",
   localModel: "llama3.2",
   geminiModel: GEMINI_DEFAULT_MODEL,
+  autoKeyPoints: true,
 };
 
 /**
@@ -293,6 +300,9 @@ export async function getAiSettings(): Promise<AiSettings> {
       AI_DEFAULTS.localModel,
     geminiModel:
       (await store.get<string>("gemini_model")) ?? AI_DEFAULTS.geminiModel,
+    autoKeyPoints:
+      (await store.get<boolean>("ai_auto_key_points")) ??
+      AI_DEFAULTS.autoKeyPoints,
   };
 }
 
@@ -307,6 +317,7 @@ export async function setAiSettings(settings: AiSettings): Promise<void> {
   await store.set(LOCAL_MODEL_KEY, settings.localModel);
   await store.delete(LOCAL_MODEL_KEY_LEGACY);
   await store.set("gemini_model", settings.geminiModel);
+  await store.set("ai_auto_key_points", settings.autoKeyPoints);
   await store.save();
 }
 
