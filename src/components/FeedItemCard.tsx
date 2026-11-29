@@ -42,19 +42,18 @@ type Props = {
 };
 
 /**
- * Reading progress for an article that was started but not finished: a faint
- * full-width track with the read part filled, so it reads as a progress bar.
+ * Read state is shown by the title, never by fading the card: unread titles
+ * are bold and dark, read ones a step lighter. Faded cards made a mostly-read
+ * timeline look grey and hard to read.
  */
-function ProgressLine({ progress }: { progress: number }) {
-  if (!progressLabel(progress)) return null;
-  return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-outline-variant/40">
-      <div
-        className="h-full bg-tertiary"
-        style={{ width: `${progress * 100}%` }}
-      />
-    </div>
-  );
+function titleTone(isRead: boolean): string {
+  return isRead
+    ? "font-semibold text-on-surface-variant"
+    : "font-bold text-on-surface";
+}
+
+function UnreadDot() {
+  return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />;
 }
 
 function StarButton({
@@ -147,17 +146,6 @@ function TagChips({ tags, max = 3 }: { tags: string[]; max?: number }) {
   );
 }
 
-/** "4d ago · 40% read" */
-function TimeAndProgress({ item }: { item: TimelineItem }) {
-  const progress = progressLabel(item.read_progress);
-  return (
-    <span className="shrink-0 font-label text-ui-small text-outline">
-      {formatRelative(item.published_at)}
-      {progress && <span className="text-tertiary"> · {progress}</span>}
-    </span>
-  );
-}
-
 export default function FeedItemCard({
   item,
   isRead,
@@ -178,7 +166,7 @@ export default function FeedItemCard({
   const isHero = !!hero && layout === "card" && !item.thumbnail_url;
   const preview = stripped ? stripped.slice(0, isHero ? 320 : 200) : null;
   const author = displayAuthor(item.author, item.feed_title);
-  const dimmed = isRead && !isSelected;
+  const progress = progressLabel(item.read_progress);
 
   // Reading list: the column is ~340px, where the row layout's feed badge,
   // tags, timestamp and actions all collide. Titles only — everything else is
@@ -193,13 +181,13 @@ export default function FeedItemCard({
           isSelected
             ? "border-primary bg-secondary-container"
             : "border-transparent hover:bg-surface-container-low",
-          dimmed ? "opacity-70" : "",
         ].join(" ")}
       >
-        <span className="line-clamp-3 font-headline text-base leading-snug text-on-surface transition-colors group-hover:text-primary">
+        <span
+          className={`line-clamp-3 font-headline text-base leading-snug transition-colors group-hover:text-primary ${titleTone(isRead)}`}
+        >
           {item.title ?? "Untitled"}
         </span>
-        <ProgressLine progress={item.read_progress} />
       </li>
     );
   }
@@ -214,7 +202,6 @@ export default function FeedItemCard({
           isSelected
             ? "border-primary bg-secondary-container"
             : "border-transparent hover:bg-surface-container-low",
-          dimmed ? "opacity-70" : "",
         ].join(" ")}
       >
         <span
@@ -225,7 +212,9 @@ export default function FeedItemCard({
             {item.feed_title}
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate font-headline text-base text-on-surface transition-colors group-hover:text-primary">
+        <span
+          className={`min-w-0 flex-1 truncate font-headline text-base transition-colors group-hover:text-primary ${titleTone(isRead)}`}
+        >
           {item.title ?? "Untitled"}
         </span>
         {item.tags.length > 0 && (
@@ -233,105 +222,95 @@ export default function FeedItemCard({
             <TagChips tags={item.tags} max={2} />
           </div>
         )}
-        <TimeAndProgress item={item} />
+        <span className="shrink-0 font-label text-ui-small text-outline">
+          {formatRelative(item.published_at)}
+          {progress && ` · ${progress}`}
+        </span>
         <div className="flex items-center gap-1 shrink-0">
           <StarButton isStarred={isStarred} onToggleStar={onToggleStar} />
           <OpenButton isVideo={isVideo} onOpen={onOpen} />
         </div>
-        <ProgressLine progress={item.read_progress} />
       </li>
     );
   }
 
-  // Grid card. Every card has the same order, with or without an image:
-  // image, feed · time, title, excerpt, tags, then author and actions.
+  // Grid card: a white card in the same order for every item, with or without
+  // an image: image, then "feed · author · time · progress" with the actions,
+  // then title and excerpt.
+  const meta = [author, formatRelative(item.published_at), progress]
+    .filter((part): part is string => !!part)
+    .join(" · ");
   return (
     <li
       ref={elRef}
+      onClick={onActivate}
       className={[
-        "group relative flex flex-col rounded transition-colors duration-200",
+        "group relative flex flex-col overflow-hidden rounded-lg cursor-pointer select-none transition-colors duration-200",
         isHero ? "col-span-full" : "",
         isSelected
           ? "bg-secondary-container"
-          : "hover:bg-surface-container-low",
+          : "bg-surface-container-lowest hover:bg-surface-container-low",
       ].join(" ")}
     >
-      <div
-        onClick={onActivate}
-        className={`flex flex-col flex-1 cursor-pointer select-none transition-opacity ${dimmed ? "opacity-70" : ""}`}
-      >
-        {imageUrl && (
-          <div
-            className={`relative overflow-hidden rounded-lg bg-surface-container-low ${isHero ? "h-60" : "h-36"}`}
-          >
-            <img
-              src={imageUrl}
-              alt=""
-              loading="lazy"
-              onError={(e) => {
-                (e.currentTarget.parentElement as HTMLElement).style.display =
-                  "none";
-              }}
-              className="h-full w-full object-cover"
-            />
-            {isVideo && (
-              <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-150">
-                <div className="flex h-10 w-10 items-center justify-center bg-primary/90">
-                  <svg
-                    className="h-4 w-4 translate-x-0.5 text-on-primary"
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                  >
-                    <path d="M8 5v14l11-7z" />
-                  </svg>
-                </div>
+      {imageUrl && (
+        <div
+          className={`relative overflow-hidden bg-surface-container-low ${isHero ? "h-60" : "h-36"}`}
+        >
+          <img
+            src={imageUrl}
+            alt=""
+            loading="lazy"
+            onError={(e) => {
+              (e.currentTarget.parentElement as HTMLElement).style.display =
+                "none";
+            }}
+            className="h-full w-full object-cover"
+          />
+          {isVideo && (
+            <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+              <div className="flex h-10 w-10 items-center justify-center bg-primary/90">
+                <svg
+                  className="h-4 w-4 translate-x-0.5 text-on-primary"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                >
+                  <path d="M8 5v14l11-7z" />
+                </svg>
               </div>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="flex flex-col flex-1 px-5 pt-4 pb-5">
+        <div className="mb-2 flex min-h-[18px] items-center gap-2">
+          {!isRead && <UnreadDot />}
+          <span className="min-w-0 truncate font-label text-ui-small text-outline">
+            {item.feed_title && (
+              <span className="font-semibold text-on-surface-variant">
+                {item.feed_title}
+              </span>
             )}
-          </div>
-        )}
-        <div className="flex flex-col flex-1 p-5">
-          <div className="flex justify-between items-center gap-2 mb-3">
-            <div className="flex items-center gap-2 min-w-0">
-              {!isRead && (
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
-              )}
-              {item.feed_title && (
-                <span className="truncate font-label text-ui-small font-semibold text-on-surface-variant">
-                  {item.feed_title}
-                </span>
-              )}
-            </div>
-            <TimeAndProgress item={item} />
-          </div>
-          <h3
-            className={`font-headline font-semibold leading-snug mb-2 text-on-surface transition-colors group-hover:text-primary ${isHero ? "text-headline-md" : "text-base"}`}
-          >
-            {item.title ?? "Untitled"}
-          </h3>
-          {preview && (
-            <p
-              className={`mb-4 font-label leading-relaxed text-on-surface-variant ${isHero ? "text-base line-clamp-3 max-w-prose" : imageUrl ? "text-sm line-clamp-2" : "text-sm line-clamp-3"}`}
-            >
-              {preview}
-            </p>
-          )}
-          {item.tags.length > 0 && (
-            <div className="mb-3">
-              <TagChips tags={item.tags} />
-            </div>
-          )}
-          <div className="mt-auto flex items-center justify-between gap-2 border-t border-outline-variant/60 pt-3">
-            <span className="truncate font-label text-ui-small text-outline">
-              {author ?? ""}
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <StarButton isStarred={isStarred} onToggleStar={onToggleStar} />
-              <OpenButton isVideo={isVideo} onOpen={onOpen} />
-            </div>
+            {item.feed_title && meta ? " · " : ""}
+            {meta}
+          </span>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            <StarButton isStarred={isStarred} onToggleStar={onToggleStar} />
+            <OpenButton isVideo={isVideo} onOpen={onOpen} />
           </div>
         </div>
+        <h3
+          className={`font-headline leading-snug transition-colors group-hover:text-primary ${titleTone(isRead)} ${isHero ? "text-headline-md" : "text-base"}`}
+        >
+          {item.title ?? "Untitled"}
+        </h3>
+        {preview && (
+          <p
+            className={`mt-2 font-label leading-relaxed text-on-surface-variant ${isHero ? "text-base line-clamp-3 max-w-prose" : imageUrl ? "text-sm line-clamp-2" : "text-sm line-clamp-3"}`}
+          >
+            {preview}
+          </p>
+        )}
       </div>
-      <ProgressLine progress={item.read_progress} />
     </li>
   );
 }

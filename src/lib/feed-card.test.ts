@@ -46,10 +46,11 @@ describe("isYouTubeWatch", () => {
 describe("progressLabel", () => {
   it("labels an article in progress", () => {
     expect(progressLabel(0.4)).toBe("40% read");
-    expect(progressLabel(0.001)).toBe("1% read");
+    expect(progressLabel(0.1)).toBe("10% read");
   });
 
-  it("says nothing for unstarted or finished articles", () => {
+  it("says nothing for articles only opened, unstarted or finished", () => {
+    expect(progressLabel(0.02)).toBeNull();
     expect(progressLabel(0)).toBeNull();
     expect(progressLabel(0.97)).toBeNull();
     expect(progressLabel(1)).toBeNull();

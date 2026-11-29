@@ -55,8 +55,11 @@ export function isYouTubeWatch(url: string): boolean {
   }
 }
 
-/** "40% read" for an article that was started but not finished, else null. */
+/**
+ * "40% read" for an article that was read partway, else null. Below 10% the
+ * article was only opened, not read, so a label would be noise.
+ */
 export function progressLabel(progress: number): string | null {
-  if (progress <= 0 || progress >= 0.97) return null;
-  return `${Math.max(1, Math.round(progress * 100))}% read`;
+  if (progress < 0.1 || progress >= 0.97) return null;
+  return `${Math.round(progress * 100)}% read`;
 }

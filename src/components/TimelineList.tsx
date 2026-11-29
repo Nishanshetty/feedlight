@@ -441,7 +441,7 @@ export default function TimelineList({
           <ul
             className={
               effectiveDensity === "grid"
-                ? "grid grid-cols-1 gap-gutter px-reading-margin-mobile py-stack-md @2xl:grid-cols-2 @3xl:px-16 @4xl:grid-cols-3 @6xl:grid-cols-4 @6xl:px-reading-margin-desktop"
+                ? "grid grid-cols-1 gap-gutter px-reading-margin-mobile py-stack-md @2xl:grid-cols-2 @3xl:px-16 @4xl:grid-cols-3 @6xl:px-reading-margin-desktop"
                 : "flex flex-col py-4 px-reading-margin-mobile @3xl:px-16 @6xl:px-reading-margin-desktop @3xl:py-stack-md"
             }
           >
