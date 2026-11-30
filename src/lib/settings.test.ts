@@ -8,6 +8,7 @@ const keychain = new Map<string, string>();
 const invoke = vi.fn(
   async (cmd: string, args: { key: string; value?: string }) => {
     if (cmd === "get_credential") return keychain.get(args.key) ?? null;
+    if (cmd === "has_credential") return keychain.has(args.key);
     if (cmd === "set_credential") {
       if (!args.value) keychain.delete(args.key);
       else keychain.set(args.key, args.value);
@@ -77,34 +78,40 @@ describe("aiConfig", () => {
   });
 });
 
-describe("getLocalAiApiKey", () => {
-  it("moves a key saved under the old name to the current one", async () => {
+describe("saved-key checks", () => {
+  function secretReads() {
+    return invoke.mock.calls.filter(([cmd]) => cmd === "get_credential");
+  }
+
+  it("never read the secret, so opening Settings can't ask for a password", async () => {
+    keychain.set("gemini_api_key", "secret");
+    keychain.set("gcp_tts_api_key", "secret");
+
+    await expect(settings.hasGeminiApiKey()).resolves.toBe(true);
+    await expect(settings.hasGoogleTtsApiKey()).resolves.toBe(true);
+    await expect(settings.hasElevenLabsApiKey()).resolves.toBe(false);
+    await expect(settings.hasYouTubeApiKey()).resolves.toBe(false);
+
+    expect(secretReads()).toEqual([]);
+  });
+
+  it("count a local key saved under the old name, without moving it", async () => {
     keychain.set("ollama_api_key", "legacy-token");
 
-    await expect(settings.getLocalAiApiKey()).resolves.toBe("legacy-token");
+    await expect(settings.hasLocalAiApiKey()).resolves.toBe(true);
 
-    expect(keychain.get("local_ai_api_key")).toBe("legacy-token");
-    expect(keychain.has("ollama_api_key")).toBe(false);
+    // The Rust side moves it on first use; checking writes nothing.
+    expect(credentialWrites()).toEqual([]);
+    expect(secretReads()).toEqual([]);
   });
 
-  it("leaves a current-name key alone instead of re-reading the legacy one", async () => {
+  it("count a local key under the current name", async () => {
     keychain.set("local_ai_api_key", "current-token");
-
-    await expect(settings.getLocalAiApiKey()).resolves.toBe("current-token");
-
-    expect(credentialWrites()).toEqual([]);
+    await expect(settings.hasLocalAiApiKey()).resolves.toBe(true);
   });
 
-  it("reports no key when neither name exists", async () => {
-    await expect(settings.getLocalAiApiKey()).resolves.toBe("");
-    expect(credentialWrites()).toEqual([]);
-  });
-
-  it("treats a blank legacy entry as no key, not as something to migrate", async () => {
-    keychain.set("ollama_api_key", "   ");
-
-    await expect(settings.getLocalAiApiKey()).resolves.toBe("");
-    expect(credentialWrites()).toEqual([]);
+  it("report no local key when neither name exists", async () => {
+    await expect(settings.hasLocalAiApiKey()).resolves.toBe(false);
   });
 });
 

@@ -40,6 +40,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::credentials::has_credential,
             commands::credentials::get_credential,
             commands::credentials::set_credential,
             commands::feed::fetch_feed,

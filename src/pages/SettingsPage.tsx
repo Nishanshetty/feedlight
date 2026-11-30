@@ -4,21 +4,21 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { Link } from "@tanstack/react-router";
 import {
-  getYouTubeApiKey,
+  hasYouTubeApiKey,
   setYouTubeApiKey,
   getAiSettings,
   setAiSettings,
   aiConfig,
-  getGeminiApiKey,
+  hasGeminiApiKey,
   setGeminiApiKey,
   GEMINI_DEFAULT_MODEL,
-  getLocalAiApiKey,
+  hasLocalAiApiKey,
   setLocalAiApiKey,
   getRefreshIntervalSecs,
   setRefreshIntervalSecs,
   getObsidianVaultPath,
   setObsidianVaultPath,
-  getGoogleTtsApiKey,
+  hasGoogleTtsApiKey,
   setGoogleTtsApiKey,
   getSystemVoice,
   setSystemVoice,
@@ -26,7 +26,7 @@ import {
   setTtsEngine,
   getGoogleTtsVoice,
   setGoogleTtsVoice,
-  getElevenLabsApiKey,
+  hasElevenLabsApiKey,
   setElevenLabsApiKey,
   getElevenLabsVoice,
   setElevenLabsVoice,
@@ -308,12 +308,8 @@ function AiSection() {
       .catch(console.error);
     // Only whether a key exists — never the key itself, so the secret stays out
     // of component state and the DOM.
-    getGeminiApiKey()
-      .then((k) => setHasGeminiKey(!!k.trim()))
-      .catch(console.error);
-    getLocalAiApiKey()
-      .then((k) => setHasLocalKey(!!k.trim()))
-      .catch(console.error);
+    hasGeminiApiKey().then(setHasGeminiKey).catch(console.error);
+    hasLocalAiApiKey().then(setHasLocalKey).catch(console.error);
   }, []);
 
   async function save(updated: AiSettings) {
@@ -867,9 +863,7 @@ function ElevenLabsVoiceSettings() {
   const [model, setModel] = useState(ELEVENLABS_DEFAULT_MODEL);
 
   useEffect(() => {
-    getElevenLabsApiKey()
-      .then((k) => setHasKey(!!k.trim()))
-      .catch(console.error);
+    hasElevenLabsApiKey().then(setHasKey).catch(console.error);
     getElevenLabsVoice()
       .then((v) => {
         if (v) setVoiceId(v.id);
@@ -1156,9 +1150,7 @@ function TtsSection() {
 
   useEffect(() => {
     getTtsEngine().then(setEngine).catch(console.error);
-    getGoogleTtsApiKey()
-      .then((k) => setHasKey(!!k.trim()))
-      .catch(console.error);
+    hasGoogleTtsApiKey().then(setHasKey).catch(console.error);
     getGoogleTtsVoice()
       .then((v) => {
         if (v) {
@@ -1598,9 +1590,7 @@ export default function SettingsPage() {
   const [vaultSave, setVaultSave] = useState<SaveState>("idle");
 
   useEffect(() => {
-    getYouTubeApiKey()
-      .then((k) => setYtHasKey(!!k.trim()))
-      .catch(console.error);
+    hasYouTubeApiKey().then(setYtHasKey).catch(console.error);
     getObsidianVaultPath().then(setVaultPath).catch(console.error);
   }, []);
 

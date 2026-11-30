@@ -11,8 +11,8 @@ import {
   getObsidianVaultPath,
   getSystemVoice,
   getTtsEngine,
-  getGoogleTtsApiKey,
-  getElevenLabsApiKey,
+  hasGoogleTtsApiKey,
+  hasElevenLabsApiKey,
   type AiSettings,
   type TtsEngine,
 } from "../lib/settings";
@@ -1909,13 +1909,9 @@ export default function ArticlePane({
     try {
       const pref = await getTtsEngine();
       if (pref === "google") {
-        engineRef.current = (await getGoogleTtsApiKey()).trim()
-          ? "google"
-          : free;
+        engineRef.current = (await hasGoogleTtsApiKey()) ? "google" : free;
       } else if (pref === "elevenlabs") {
-        engineRef.current = (await getElevenLabsApiKey()).trim()
-          ? "elevenlabs"
-          : free;
+        engineRef.current = (await hasElevenLabsApiKey()) ? "elevenlabs" : free;
       } else {
         engineRef.current = free;
       }

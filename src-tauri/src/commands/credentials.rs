@@ -1,3 +1,4 @@
+use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
 use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
 };
@@ -80,6 +81,30 @@ pub fn read_secret_renamed(legacy: &str, current: &str) -> Result<String, String
         eprintln!("feedlight: could not remove the old keychain entry: {e}");
     }
     Ok(value)
+}
+
+/// Whether a secret is stored, without reading it. Looking up an entry's
+/// attributes needs no access to its contents, so unlike a read it never makes
+/// macOS ask for the user's password. Settings only needs to know a key is
+/// saved; the secret itself is read in Rust when it is used.
+pub fn secret_exists(key: &str) -> Result<bool, String> {
+    let found = ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(SERVICE)
+        .account(key)
+        .load_attributes(true)
+        .limit(Limit::Max(1))
+        .search();
+    match found {
+        Ok(items) => Ok(!items.is_empty()),
+        Err(e) if e.code() == ERR_NOT_FOUND => Ok(false),
+        Err(e) => Err(format!("Keychain error: {e}")),
+    }
+}
+
+#[tauri::command]
+pub fn has_credential(key: String) -> Result<bool, String> {
+    secret_exists(&key)
 }
 
 #[tauri::command]
