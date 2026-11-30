@@ -37,6 +37,7 @@ import {
 } from "../lib/db";
 import { useReader } from "../lib/reader-context";
 import { isYouTubeWatch } from "../lib/feed-card";
+import { articleParagraphs, tagSpeakableBlocks } from "../lib/tts-text";
 import {
   anchorFromRange,
   findRange,
@@ -132,33 +133,6 @@ type ReaderSettings = {
   onChangeColumnWidth: (w: "narrow" | "medium" | "wide") => void;
   onChangeLineHeight: (lh: "compact" | "normal" | "roomy") => void;
 };
-
-function getParagraphs(html: string): string[] {
-  if (typeof window === "undefined") return [];
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const elements = doc.body.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li");
-  const paragraphs: string[] = [];
-  elements.forEach((el) => {
-    const text = el.textContent?.trim();
-    if (text) paragraphs.push(text);
-  });
-  if (paragraphs.length === 0) {
-    const fallback = doc.body.textContent?.trim();
-    if (fallback) paragraphs.push(fallback);
-  }
-  return paragraphs;
-}
-
-function tagParagraphsForTts(html: string): string {
-  if (typeof window === "undefined") return html;
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const elements = doc.body.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li");
-  let idx = 0;
-  elements.forEach((el) => {
-    if (el.textContent?.trim()) el.setAttribute("data-tts-idx", String(idx++));
-  });
-  return doc.body.innerHTML;
-}
 
 /// Circular-mean hue of an image's colorful pixels, or null if the image is
 /// mostly gray/dark/light (in which case the theme's default accent is kept).
@@ -1161,6 +1135,11 @@ export default function ArticlePane({
   const lastTtsScrollRef = useRef<number | null>(null);
   const [speed, setSpeed] = useState(1);
   const speedRef = useRef(1);
+  // Why read-aloud stopped, and where, so the reader can offer a retry.
+  const [speechError, setSpeechError] = useState<{
+    message: string;
+    index: number;
+  } | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   // Web Speech utterance for the free "system" engine.
   const utterRef = useRef<SpeechSynthesisUtterance | null>(null);
@@ -1249,12 +1228,12 @@ export default function ArticlePane({
 
   const paragraphs = useMemo(() => {
     if (result.state !== "ok") return [];
-    return [result.title, ...getParagraphs(result.content)];
+    return [result.title, ...articleParagraphs(result.content)];
   }, [result]);
 
   const taggedContent = useMemo(() => {
     if (result.state !== "ok") return "";
-    return tagParagraphsForTts(result.content);
+    return tagSpeakableBlocks(result.content);
   }, [result]);
 
   const readMinutes = useMemo(() => {
@@ -1554,6 +1533,7 @@ export default function ArticlePane({
     restoredRef.current = false;
     scrollRef.current?.scrollTo({ top: 0 });
     stopSpeech();
+    setSpeechError(null);
     setChatOpen(false);
     setChatMessages([]);
     setChatLoading(false);
@@ -1702,7 +1682,7 @@ export default function ArticlePane({
     }
 
     setTakeawaysLoading(true);
-    const text = getParagraphs(result.content).join("\n\n");
+    const text = articleParagraphs(result.content).join("\n\n");
     try {
       const points = await invoke<string[]>("key_takeaways", {
         config,
@@ -1837,6 +1817,12 @@ export default function ArticlePane({
     setCurrentParagraphIndex(null);
   }
 
+  /** Stops reading and says why, instead of skipping on in silence. */
+  function failSpeech(index: number, reason: string) {
+    stopSpeech();
+    setSpeechError({ index, message: reason });
+  }
+
   function jumpToParagraph(index: number) {
     playSessionRef.current++;
     ttsCacheRef.current.clear();
@@ -1882,8 +1868,9 @@ export default function ArticlePane({
     }
   }
 
-  /** Resolves the engine once, then starts reading from the top. */
-  async function startSpeech() {
+  /** Resolves the engine once, then starts reading at `from` (the top). */
+  async function startSpeech(from = 0) {
+    setSpeechError(null);
     ttsCacheRef.current.clear(); // drop any audio synthesized with a previous engine
     try {
       const pref = await getTtsEngine();
@@ -1901,7 +1888,7 @@ export default function ArticlePane({
     } catch {
       engineRef.current = "system";
     }
-    playParagraph(0);
+    playParagraph(from);
   }
 
   async function playParagraph(index: number) {
@@ -1925,7 +1912,13 @@ export default function ArticlePane({
           playParagraph(index + 1);
       };
       utter.onend = advance;
-      utter.onerror = advance;
+      utter.onerror = (e) => {
+        // Pausing, stopping and jumping cancel the utterance; that's not a
+        // failure.
+        if (e.error === "interrupted" || e.error === "canceled") return;
+        if (isPlayingRef.current && playSessionRef.current === session)
+          failSpeech(index, `The system voice failed (${e.error}).`);
+      };
       window.speechSynthesis.speak(utter);
       return;
     }
@@ -1955,7 +1948,7 @@ export default function ArticlePane({
       audio.onerror = () => {
         URL.revokeObjectURL(audioUrl);
         if (isPlayingRef.current && playSessionRef.current === session)
-          playParagraph(index + 1);
+          failSpeech(index, "The audio couldn't be played.");
       };
 
       if (isPlayingRef.current) await audio.play();
@@ -1968,9 +1961,8 @@ export default function ArticlePane({
           playParagraph(index);
         return;
       }
-      console.error("TTS error:", err);
       if (isPlayingRef.current && playSessionRef.current === session)
-        playParagraph(index + 1);
+        failSpeech(index, String(err));
     }
   }
 
@@ -2064,7 +2056,7 @@ export default function ArticlePane({
 
   async function handleChatSend(question: string) {
     if (!aiSettings || result.state !== "ok") return;
-    const articleText = getParagraphs(result.content).join(" ");
+    const articleText = articleParagraphs(result.content).join(" ");
     const newMessages: ChatMessageEntry[] = [
       ...chatMessages,
       { role: "user", content: question },
@@ -2227,7 +2219,7 @@ export default function ArticlePane({
   function openChatPanel() {
     if (!chatOpen) {
       if (chatMessages.length === 0 && result.state === "ok") {
-        fetchSuggestions(getParagraphs(result.content).join(" "), []);
+        fetchSuggestions(articleParagraphs(result.content).join(" "), []);
       }
       setChatOpen(true);
     }
@@ -2243,7 +2235,7 @@ export default function ArticlePane({
               chatMessages.length === 0 &&
               result.state === "ok"
             ) {
-              const articleText = getParagraphs(result.content).join(" ");
+              const articleText = articleParagraphs(result.content).join(" ");
               fetchSuggestions(articleText, []);
             }
             setChatOpen(!chatOpen);
@@ -2462,6 +2454,29 @@ export default function ArticlePane({
           }
         />
         {tagItemId && <TagBar itemId={tagItemId} />}
+        {speechError && (
+          <div
+            role="alert"
+            className="flex items-start gap-3 border-b border-reader-border bg-reader-hover/40 px-5 py-2.5"
+          >
+            <p className="min-w-0 flex-1 break-words font-label text-ui-small text-reader-text">
+              Read aloud stopped: {speechError.message}
+            </p>
+            <button
+              onClick={() => void startSpeech(speechError.index)}
+              className="shrink-0 font-label text-ui-small font-semibold text-reader-primary hover:underline"
+            >
+              Retry
+            </button>
+            <button
+              onClick={() => setSpeechError(null)}
+              aria-label="Dismiss"
+              className="shrink-0 font-label text-ui-small text-reader-text-muted hover:text-reader-text"
+            >
+              ✕
+            </button>
+          </div>
+        )}
         <div
           ref={scrollRef}
           onScroll={handleScroll}
