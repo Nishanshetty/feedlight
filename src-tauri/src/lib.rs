@@ -51,6 +51,7 @@ pub fn run() {
             commands::tts::list_tts_voices,
             commands::tts::synthesize_speech_elevenlabs,
             commands::tts::list_elevenlabs_voices,
+            commands::tts::clear_tts_cache,
             commands::ai::list_local_models,
             commands::ai::check_gemini,
             commands::ai::chat_article,

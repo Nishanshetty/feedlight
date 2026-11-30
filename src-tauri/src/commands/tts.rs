@@ -1,40 +1,27 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use security_framework::passwords::get_generic_password;
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
-const SERVICE: &str = "app.feedlight";
-const ERR_NOT_FOUND: i32 = -25300; // errSecItemNotFound
+use crate::commands::credentials::read_secret;
 
 /// ElevenLabs defaults used when the user hasn't picked yet. "Rachel" is a
 /// preset voice available on every account; Turbo is the cheaper/faster model.
 const DEFAULT_ELEVEN_VOICE: &str = "21m00Tcm4TlvDq8ikWAM";
 const DEFAULT_ELEVEN_MODEL: &str = "eleven_turbo_v2_5";
 
-/// Sentinel error the frontend matches on to fall back to the system voice /
-/// prompt the user to add a key in Settings. Keep this string stable.
-const ERR_NO_KEY: &str = "no_api_key";
-
 /// Used when the user hasn't picked a language yet. There is deliberately no
 /// default *voice*: omitting the name lets Google choose one that matches the
 /// language, which can't produce a mismatched pair.
 const DEFAULT_LANG: &str = "en-US";
 
-/// Reads the user's Google Cloud TTS API key from the system keychain.
+/// The user's Google Cloud TTS API key, from the keychain. A missing key is
+/// `no_api_key`, which the reader answers by falling back to the system voice.
 fn api_key() -> Result<String, String> {
-    match get_generic_password(SERVICE, "gcp_tts_api_key") {
-        Ok(bytes) => {
-            let key = String::from_utf8(bytes).map_err(|e| format!("Key encoding error: {e}"))?;
-            if key.trim().is_empty() {
-                Err(ERR_NO_KEY.to_string())
-            } else {
-                Ok(key)
-            }
-        }
-        Err(e) if e.code() == ERR_NOT_FOUND => Err(ERR_NO_KEY.to_string()),
-        Err(e) => Err(format!("Keychain error: {e}")),
-    }
+    read_secret("gcp_tts_api_key")
 }
 
 #[derive(Deserialize)]
@@ -56,6 +43,96 @@ async fn google_error(context: &str, resp: reqwest::Response) -> String {
         Ok(env) => format!("{context}: {}", env.error.message),
         Err(_) => format!("{context} error {status}: {body}"),
     }
+}
+
+// ─── Audio cache ────────────────────────────────────────────────────────────────
+
+/// Upper bound for cached audio. Past it the least recently used files go,
+/// down to `CACHE_TARGET_BYTES`, so pruning doesn't run on every write.
+const CACHE_MAX_BYTES: u64 = 200 * 1024 * 1024;
+const CACHE_TARGET_BYTES: u64 = 160 * 1024 * 1024;
+
+/// Folder for synthesized audio, in the app's cache directory. Everything in
+/// it can be regenerated, so any failure here only costs a new request.
+fn cache_dir(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_cache_dir().ok()?.join("tts");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// File name for one piece of audio: everything that changes the sound (engine,
+/// voice, model or language, and the text) goes into the hash.
+fn cache_key(parts: &[&str]) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for part in parts {
+        part.hash(&mut hasher);
+        // A separator, so ("ab", "c") and ("a", "bc") hash differently.
+        0xffu8.hash(&mut hasher);
+    }
+    format!("{:016x}.mp3", hasher.finish())
+}
+
+/// Cached audio for `key`, marked as just used so pruning keeps it longest.
+fn cache_read(dir: &Path, key: &str) -> Option<Vec<u8>> {
+    let path = dir.join(key);
+    let bytes = std::fs::read(&path).ok()?;
+    if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+    Some(bytes)
+}
+
+fn cache_write(dir: &Path, key: &str, bytes: &[u8]) {
+    if std::fs::write(dir.join(key), bytes).is_ok() {
+        prune_cache(dir, CACHE_MAX_BYTES, CACHE_TARGET_BYTES);
+    }
+}
+
+/// When the folder holds more than `max_bytes`, deletes the least recently
+/// used files until it holds at most `target_bytes`.
+fn prune_cache(dir: &Path, max_bytes: u64, target_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            meta.is_file().then(|| {
+                (
+                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    meta.len(),
+                    e.path(),
+                )
+            })
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
+    if total <= max_bytes {
+        return;
+    }
+    files.sort_by_key(|(modified, _, _)| *modified);
+    for (_, len, path) in files {
+        if total <= target_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
+/// Deletes all cached audio. Part of Factory Reset.
+#[tauri::command]
+pub async fn clear_tts_cache(app: AppHandle) -> Result<(), String> {
+    if let Some(dir) = cache_dir(&app) {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not clear the audio cache: {e}")),
+        }
+    }
+    Ok(())
 }
 
 /// Google language codes for article languages declared without a region
@@ -310,6 +387,12 @@ pub async fn synthesize_speech(
         None => serde_json::json!({ "languageCode": lang }),
     };
 
+    let cache = cache_dir(&app);
+    let audio_key = cache_key(&["google", &lang, voice.as_deref().unwrap_or(""), text.trim()]);
+    if let Some(bytes) = cache.as_deref().and_then(|d| cache_read(d, &audio_key)) {
+        return Ok(STANDARD.encode(bytes));
+    }
+
     let client = reqwest::Client::new();
     let chunks = split_for_tts(&text, MAX_CHUNK_BYTES);
     let mut audio: Vec<u8> = Vec::new();
@@ -335,35 +418,24 @@ pub async fn synthesize_speech(
             .json()
             .await
             .map_err(|e| format!("Failed to parse TTS response: {e}"))?;
-        // Google returns the audio base64-encoded. A single piece passes straight
-        // through; several are decoded and joined (MP3 frames concatenate).
-        if chunks.len() == 1 {
-            return Ok(tts.audio_content);
-        }
+        // Google returns the audio base64-encoded; pieces are decoded and
+        // joined (MP3 frames concatenate).
         let bytes = STANDARD
             .decode(tts.audio_content)
             .map_err(|e| format!("Invalid audio from Google: {e}"))?;
         audio.extend_from_slice(&bytes);
+    }
+    if let Some(dir) = &cache {
+        cache_write(dir, &audio_key, &audio);
     }
     Ok(STANDARD.encode(&audio))
 }
 
 // ─── ElevenLabs ─────────────────────────────────────────────────────────────────
 
-/// Reads the user's ElevenLabs API key from the system keychain.
+/// The user's ElevenLabs API key, from the keychain (`no_api_key` if missing).
 fn elevenlabs_key() -> Result<String, String> {
-    match get_generic_password(SERVICE, "elevenlabs_api_key") {
-        Ok(bytes) => {
-            let key = String::from_utf8(bytes).map_err(|e| format!("Key encoding error: {e}"))?;
-            if key.trim().is_empty() {
-                Err(ERR_NO_KEY.to_string())
-            } else {
-                Ok(key)
-            }
-        }
-        Err(e) if e.code() == ERR_NOT_FOUND => Err(ERR_NO_KEY.to_string()),
-        Err(e) => Err(format!("Keychain error: {e}")),
-    }
+    read_secret("elevenlabs_api_key")
 }
 
 /// An ElevenLabs voice, surfaced to the voice picker in Settings.
@@ -431,6 +503,12 @@ pub async fn synthesize_speech_elevenlabs(text: String, app: AppHandle) -> Resul
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_ELEVEN_MODEL.to_string());
 
+    let cache = cache_dir(&app);
+    let audio_key = cache_key(&["elevenlabs", &voice_id, &model, text.trim()]);
+    if let Some(bytes) = cache.as_deref().and_then(|d| cache_read(d, &audio_key)) {
+        return Ok(STANDARD.encode(bytes));
+    }
+
     let client = reqwest::Client::new();
     let mut audio: Vec<u8> = Vec::new();
     for chunk in split_for_tts(&text, MAX_CHUNK_BYTES) {
@@ -463,12 +541,66 @@ pub async fn synthesize_speech_elevenlabs(text: String, app: AppHandle) -> Resul
             .map_err(|e| format!("Failed to read audio: {e}"))?;
         audio.extend_from_slice(&bytes);
     }
+    if let Some(dir) = &cache {
+        cache_write(dir, &audio_key, &audio);
+    }
     Ok(STANDARD.encode(&audio))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("feedlight-tts-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_cache_key_changes_with_anything_that_changes_the_sound() {
+        let base = cache_key(&["google", "en-US", "voice", "Hello"]);
+        assert_eq!(base, cache_key(&["google", "en-US", "voice", "Hello"]));
+        assert_ne!(base, cache_key(&["google", "de-DE", "voice", "Hello"]));
+        assert_ne!(base, cache_key(&["google", "en-US", "other", "Hello"]));
+        assert_ne!(base, cache_key(&["google", "en-US", "voice", "Hello!"]));
+        assert_ne!(base, cache_key(&["elevenlabs", "en-US", "voice", "Hello"]));
+        assert_ne!(cache_key(&["ab", "c"]), cache_key(&["a", "bc"]));
+        assert!(base.ends_with(".mp3"));
+    }
+
+    #[test]
+    fn cached_audio_reads_back() {
+        let dir = temp_dir("roundtrip");
+        cache_write(&dir, "a.mp3", b"audio");
+        assert_eq!(cache_read(&dir, "a.mp3").as_deref(), Some(&b"audio"[..]));
+        assert_eq!(cache_read(&dir, "missing.mp3"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pruning_deletes_the_least_recently_used_files_first() {
+        let dir = temp_dir("prune");
+        let now = SystemTime::now();
+        for (i, name) in ["old.mp3", "mid.mp3", "new.mp3"].iter().enumerate() {
+            let path = dir.join(name);
+            std::fs::write(&path, vec![0u8; 10]).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(now - std::time::Duration::from_secs(100 - i as u64 * 10))
+                .unwrap();
+        }
+        // 30 bytes stored: under the limit nothing goes.
+        prune_cache(&dir, 30, 15);
+        assert!(dir.join("old.mp3").exists());
+        // Over it, the oldest go until at most 15 bytes are left.
+        prune_cache(&dir, 25, 15);
+        assert!(!dir.join("old.mp3").exists());
+        assert!(!dir.join("mid.mp3").exists());
+        assert!(dir.join("new.mp3").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn keeps_the_settings_language_for_unknown_or_matching_articles() {

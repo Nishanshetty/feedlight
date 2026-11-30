@@ -1460,6 +1460,8 @@ function DangerZoneSection() {
     try {
       await eraseAllData();
       await resetSettings();
+      // Read-aloud audio of past articles, kept only on this Mac.
+      await invoke("clear_tts_cache");
       window.location.reload();
     } catch (err) {
       setState("error");
