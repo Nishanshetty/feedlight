@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  audioMimeType,
   langBase,
   nextSpeed,
   pickSystemVoice,
@@ -72,5 +73,19 @@ describe("nextSpeed", () => {
 
   it("starts the cycle again from an unknown saved speed", () => {
     expect(nextSpeed(3)).toBe(1);
+  });
+});
+
+describe("audioMimeType", () => {
+  it("recognises the system voice's .m4a audio", () => {
+    const m4a = new Uint8Array([0, 0, 0, 28, 0x66, 0x74, 0x79, 0x70, 0x4d]);
+    expect(audioMimeType(m4a)).toBe("audio/mp4");
+  });
+
+  it("treats everything else as MP3", () => {
+    expect(
+      audioMimeType(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0])),
+    ).toBe("audio/mpeg");
+    expect(audioMimeType(new Uint8Array([]))).toBe("audio/mpeg");
   });
 });

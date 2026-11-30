@@ -39,7 +39,13 @@ import {
 import { useReader } from "../lib/reader-context";
 import { isYouTubeWatch } from "../lib/feed-card";
 import { articleParagraphs, tagSpeakableBlocks } from "../lib/tts-text";
-import { nextSpeed, pickSystemVoice } from "../lib/tts-voice";
+import {
+  asVoiceLike,
+  audioUrlFromBase64,
+  loadSystemVoices,
+  nextSpeed,
+  pickSystemVoice,
+} from "../lib/tts-voice";
 import { useKeyboardShortcuts } from "../lib/hooks/use-keyboard-shortcuts";
 import {
   anchorFromRange,
@@ -208,13 +214,6 @@ function parseLinkPreview(html: string, href: string): LinkPreviewData | null {
     description: og("og:description") || meta("description"),
     image,
   };
-}
-
-function b64ToAudioUrl(b64: string): string {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
 }
 
 // ─── TagBar ───────────────────────────────────────────────────────────────────
@@ -1146,17 +1145,23 @@ export default function ArticlePane({
     index: number;
   } | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  // Web Speech utterance for the free "system" engine.
+  // Web Speech utterance, for the "web" fallback engine.
   const utterRef = useRef<SpeechSynthesisUtterance | null>(null);
-  // Engine resolved once per playback session: "google" only when selected AND
-  // a key exists, otherwise "system".
-  const engineRef = useRef<TtsEngine>("system");
-  // System voice picked in Settings ("" = automatic), read once per session.
+  // Engine resolved once per playback session. "system" is the Mac's own
+  // voices through `say`, played as audio like the cloud engines; "web" is
+  // the webview's Web Speech API, used only where `say` isn't available
+  // (WebKit hides downloaded voices from it). A cloud engine without a key
+  // falls back to whichever of the two works.
+  const engineRef = useRef<TtsEngine | "web">("system");
+  const freeEngineRef = useRef<"system" | "web">("system");
+  // System voice picked in Settings ("" = automatic), read once per session,
+  // and the installed voice chosen for this article.
   const systemVoiceRef = useRef("");
+  const nativeVoiceRef = useRef<string | null>(null);
   const isPlayingRef = useRef(false);
   // Incremented on stop/jump so stale in-flight synthesis results are discarded
   const playSessionRef = useRef(0);
-  // Google TTS only: paragraph index -> in-flight/resolved base64 audio promise.
+  // Audio engines: paragraph index -> in-flight/resolved base64 audio promise.
   // Lets us synthesize the next paragraph while the current one plays, hiding
   // the network round-trip. Cleared on stop/jump (see stopSpeech/jumpToParagraph).
   const ttsCacheRef = useRef(new Map<number, Promise<string>>());
@@ -1850,14 +1855,16 @@ export default function ArticlePane({
   function synthParagraph(index: number): Promise<string> {
     const cached = ttsCacheRef.current.get(index);
     if (cached) return cached;
-    const cmd =
-      engineRef.current === "elevenlabs"
-        ? "synthesize_speech_elevenlabs"
-        : "synthesize_speech";
-    const promise = invoke<string>(cmd, {
-      text: paragraphs[index],
-      lang: articleLang,
-    });
+    const text = paragraphs[index];
+    const promise =
+      engineRef.current === "system"
+        ? invoke<string>("synthesize_speech_system", {
+            text,
+            voice: nativeVoiceRef.current,
+          })
+        : engineRef.current === "elevenlabs"
+          ? invoke<string>("synthesize_speech_elevenlabs", { text })
+          : invoke<string>("synthesize_speech", { text, lang: articleLang });
     promise.catch(() => ttsCacheRef.current.delete(index));
     ttsCacheRef.current.set(index, promise);
     return promise;
@@ -1872,7 +1879,7 @@ export default function ArticlePane({
     // A speaking system-voice utterance can't change rate mid-flight; restart
     // the current paragraph so the new speed takes effect immediately.
     if (
-      engineRef.current === "system" &&
+      engineRef.current === "web" &&
       speechState === "playing" &&
       currentParagraphIndex !== null
     ) {
@@ -1886,20 +1893,34 @@ export default function ArticlePane({
     ttsCacheRef.current.clear(); // drop any audio synthesized with a previous engine
     systemVoiceRef.current = await getSystemVoice().catch(() => "");
     try {
+      const voices = await loadSystemVoices();
+      freeEngineRef.current = "system";
+      nativeVoiceRef.current =
+        pickSystemVoice(
+          asVoiceLike(voices),
+          articleLang,
+          systemVoiceRef.current || null,
+        )?.name ?? null;
+    } catch {
+      freeEngineRef.current = "web";
+      nativeVoiceRef.current = null;
+    }
+    const free = freeEngineRef.current;
+    try {
       const pref = await getTtsEngine();
       if (pref === "google") {
         engineRef.current = (await getGoogleTtsApiKey()).trim()
           ? "google"
-          : "system";
+          : free;
       } else if (pref === "elevenlabs") {
         engineRef.current = (await getElevenLabsApiKey()).trim()
           ? "elevenlabs"
-          : "system";
+          : free;
       } else {
-        engineRef.current = "system";
+        engineRef.current = free;
       }
     } catch {
-      engineRef.current = "system";
+      engineRef.current = free;
     }
     playParagraph(from);
   }
@@ -1915,8 +1936,8 @@ export default function ArticlePane({
     setSpeechState("playing");
     isPlayingRef.current = true;
 
-    // Free, offline system voice via the webview's Web Speech API.
-    if (engineRef.current === "system") {
+    // Fallback: the webview's Web Speech API.
+    if (engineRef.current === "web") {
       const utter = new SpeechSynthesisUtterance(paragraphs[index]);
       utter.rate = speedRef.current;
       const voice = pickSystemVoice(
@@ -1944,7 +1965,7 @@ export default function ArticlePane({
       return;
     }
 
-    // Google Cloud TTS via the user's API key.
+    // Audio engines: the Mac's voices, Google or ElevenLabs.
     try {
       const b64 = await synthParagraph(index);
       if (!isPlayingRef.current || playSessionRef.current !== session) return;
@@ -1956,7 +1977,7 @@ export default function ArticlePane({
         synthParagraph(index + 1).catch(() => {});
       }
 
-      const audioUrl = b64ToAudioUrl(b64);
+      const audioUrl = audioUrlFromBase64(b64);
       const audio = new Audio(audioUrl);
       audio.playbackRate = speedRef.current;
       audioRef.current = audio;
@@ -1977,7 +1998,7 @@ export default function ArticlePane({
     } catch (err) {
       // Key missing/invalid — fall back to the free system voice for this session.
       if (String(err).includes("no_api_key")) {
-        engineRef.current = "system";
+        engineRef.current = freeEngineRef.current;
         if (isPlayingRef.current && playSessionRef.current === session)
           playParagraph(index);
         return;
@@ -1990,14 +2011,14 @@ export default function ArticlePane({
   function pauseSpeech() {
     isPlayingRef.current = false;
     audioRef.current?.pause();
-    if (engineRef.current === "system") window.speechSynthesis.pause();
+    if (engineRef.current === "web") window.speechSynthesis.pause();
     setSpeechState("paused");
   }
 
   function resumeSpeech() {
     setSpeechState("playing");
     isPlayingRef.current = true;
-    if (engineRef.current === "system") {
+    if (engineRef.current === "web") {
       if (utterRef.current) window.speechSynthesis.resume();
       else playParagraph(currentParagraphIndex ?? 0);
     } else if (audioRef.current) {
@@ -2063,10 +2084,9 @@ export default function ArticlePane({
 
   useKeyboardShortcuts({ p: togglePlayback });
 
-  // Media keys, AirPods and Now Playing. Only real audio (the Google and
-  // ElevenLabs engines) reaches them: macOS doesn't route media keys to the
-  // system voice, which isn't media playback. The handlers go through a ref so
-  // they always see the current state.
+  // Media keys, AirPods and Now Playing. Every engine plays real audio except
+  // the Web Speech fallback, which macOS doesn't treat as media. The handlers
+  // go through a ref so they always see the current state.
   const mediaHandlersRef = useRef({ togglePlayback, skipParagraph });
   useEffect(() => {
     mediaHandlersRef.current = { togglePlayback, skipParagraph };
