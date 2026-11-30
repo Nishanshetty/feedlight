@@ -11,6 +11,20 @@ async function getStore(): Promise<Store> {
   return _store;
 }
 
+/**
+ * Whether a key is saved, without reading it. Reading a keychain secret can
+ * make macOS ask for the user's password (every time, in a dev build); this
+ * check never does, and the secret never reaches the interface. The key itself
+ * is read in Rust when a request needs it.
+ */
+async function hasCredential(key: string): Promise<boolean> {
+  return invoke<boolean>("has_credential", { key });
+}
+
+export function hasYouTubeApiKey(): Promise<boolean> {
+  return hasCredential("youtube_api_key");
+}
+
 export async function getYouTubeApiKey(): Promise<string> {
   return (
     (await invoke<string | null>("get_credential", {
@@ -26,12 +40,8 @@ export async function setYouTubeApiKey(key: string): Promise<void> {
 // ── Read-aloud (TTS) ──────────────────────────────────────────────────────────
 
 /** Google Cloud TTS API key — stored in the OS keychain, not the plaintext store. */
-export async function getGoogleTtsApiKey(): Promise<string> {
-  return (
-    (await invoke<string | null>("get_credential", {
-      key: "gcp_tts_api_key",
-    })) ?? ""
-  );
+export function hasGoogleTtsApiKey(): Promise<boolean> {
+  return hasCredential("gcp_tts_api_key");
 }
 
 export async function setGoogleTtsApiKey(key: string): Promise<void> {
@@ -87,12 +97,8 @@ export async function setGoogleTtsVoice(voice: GoogleTtsVoice): Promise<void> {
 // ── ElevenLabs ────────────────────────────────────────────────────────────────
 
 /** ElevenLabs API key — stored in the OS keychain, not the plaintext store. */
-export async function getElevenLabsApiKey(): Promise<string> {
-  return (
-    (await invoke<string | null>("get_credential", {
-      key: "elevenlabs_api_key",
-    })) ?? ""
-  );
+export function hasElevenLabsApiKey(): Promise<boolean> {
+  return hasCredential("elevenlabs_api_key");
 }
 
 export async function setElevenLabsApiKey(key: string): Promise<void> {
@@ -326,12 +332,8 @@ export async function setAiSettings(settings: AiSettings): Promise<void> {
 }
 
 /** Gemini API key — stored in the OS keychain, not the plaintext store. */
-export async function getGeminiApiKey(): Promise<string> {
-  return (
-    (await invoke<string | null>("get_credential", {
-      key: "gemini_api_key",
-    })) ?? ""
-  );
+export function hasGeminiApiKey(): Promise<boolean> {
+  return hasCredential("gemini_api_key");
 }
 
 export async function setGeminiApiKey(key: string): Promise<void> {
@@ -344,27 +346,18 @@ export async function setGeminiApiKey(key: string): Promise<void> {
  * reads this, and Settings shows no field for it, so a token stored here simply
  * waits unused until the OpenAI protocol is selected again.
  *
- * Reads the current name first and falls back to the name used while Local
- * could only mean Ollama, moving the key forward so an existing install does
- * not silently lose it. The Rust side does the same migration on its own read.
+ * A key saved under the name used while Local could only mean Ollama counts
+ * as saved too: the Rust side moves it to the current name the first time a
+ * request reads it, so an existing install does not silently lose it.
  */
 const LOCAL_AI_KEY = "local_ai_api_key";
 const LOCAL_AI_KEY_LEGACY = "ollama_api_key";
 
-export async function getLocalAiApiKey(): Promise<string> {
-  const current = await invoke<string | null>("get_credential", {
-    key: LOCAL_AI_KEY,
-  });
-  if (current?.trim()) return current;
-  const legacy = await invoke<string | null>("get_credential", {
-    key: LOCAL_AI_KEY_LEGACY,
-  });
-  if (legacy?.trim()) {
-    await setLocalAiApiKey(legacy);
-    await invoke("set_credential", { key: LOCAL_AI_KEY_LEGACY, value: "" });
-    return legacy;
-  }
-  return "";
+export async function hasLocalAiApiKey(): Promise<boolean> {
+  return (
+    (await hasCredential(LOCAL_AI_KEY)) ||
+    (await hasCredential(LOCAL_AI_KEY_LEGACY))
+  );
 }
 
 export async function setLocalAiApiKey(key: string): Promise<void> {
