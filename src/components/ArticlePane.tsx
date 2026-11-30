@@ -9,6 +9,7 @@ import {
   getAiSettings,
   aiConfig,
   getObsidianVaultPath,
+  getSystemVoice,
   getTtsEngine,
   getGoogleTtsApiKey,
   getElevenLabsApiKey,
@@ -38,6 +39,7 @@ import {
 import { useReader } from "../lib/reader-context";
 import { isYouTubeWatch } from "../lib/feed-card";
 import { articleParagraphs, tagSpeakableBlocks } from "../lib/tts-text";
+import { nextSpeed, pickSystemVoice } from "../lib/tts-voice";
 import {
   anchorFromRange,
   findRange,
@@ -66,6 +68,8 @@ type ExtractResult =
       byline: string | null;
       siteName: string | null;
       content: string;
+      /** The article's language, when the page declares one. */
+      lang?: string | null;
     };
 
 type SpeechState = "idle" | "playing" | "paused";
@@ -1146,6 +1150,8 @@ export default function ArticlePane({
   // Engine resolved once per playback session: "google" only when selected AND
   // a key exists, otherwise "system".
   const engineRef = useRef<TtsEngine>("system");
+  // System voice picked in Settings ("" = automatic), read once per session.
+  const systemVoiceRef = useRef("");
   const isPlayingRef = useRef(false);
   // Incremented on stop/jump so stale in-flight synthesis results are discarded
   const playSessionRef = useRef(0);
@@ -1225,6 +1231,8 @@ export default function ArticlePane({
     openVideoWindow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isYT, url]);
+
+  const articleLang = result.state === "ok" ? (result.lang ?? null) : null;
 
   const paragraphs = useMemo(() => {
     if (result.state !== "ok") return [];
@@ -1608,6 +1616,7 @@ export default function ArticlePane({
           byline: article.byline ?? null,
           siteName: article.siteName ?? null,
           content: DOMPurify.sanitize(article.content ?? ""),
+          lang: article.lang ?? null,
         });
       } catch (err) {
         if (!stale) setResult({ state: "error", message: String(err) });
@@ -1844,15 +1853,17 @@ export default function ArticlePane({
       engineRef.current === "elevenlabs"
         ? "synthesize_speech_elevenlabs"
         : "synthesize_speech";
-    const promise = invoke<string>(cmd, { text: paragraphs[index] });
+    const promise = invoke<string>(cmd, {
+      text: paragraphs[index],
+      lang: articleLang,
+    });
     promise.catch(() => ttsCacheRef.current.delete(index));
     ttsCacheRef.current.set(index, promise);
     return promise;
   }
 
   function cycleSpeed() {
-    const SPEEDS = [1, 1.25, 1.5, 2];
-    const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
+    const next = nextSpeed(speed);
     setSpeed(next);
     speedRef.current = next;
     if (audioRef.current) audioRef.current.playbackRate = next;
@@ -1872,6 +1883,7 @@ export default function ArticlePane({
   async function startSpeech(from = 0) {
     setSpeechError(null);
     ttsCacheRef.current.clear(); // drop any audio synthesized with a previous engine
+    systemVoiceRef.current = await getSystemVoice().catch(() => "");
     try {
       const pref = await getTtsEngine();
       if (pref === "google") {
@@ -1906,6 +1918,14 @@ export default function ArticlePane({
     if (engineRef.current === "system") {
       const utter = new SpeechSynthesisUtterance(paragraphs[index]);
       utter.rate = speedRef.current;
+      const voice = pickSystemVoice(
+        window.speechSynthesis.getVoices(),
+        articleLang,
+        systemVoiceRef.current || null,
+      );
+      if (voice) utter.voice = voice;
+      const utterLang = voice?.lang || articleLang;
+      if (utterLang) utter.lang = utterLang;
       utterRef.current = utter;
       const advance = () => {
         if (isPlayingRef.current && playSessionRef.current === session)

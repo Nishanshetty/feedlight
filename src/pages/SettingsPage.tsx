@@ -20,6 +20,8 @@ import {
   setObsidianVaultPath,
   getGoogleTtsApiKey,
   setGoogleTtsApiKey,
+  getSystemVoice,
+  setSystemVoice,
   getTtsEngine,
   setTtsEngine,
   getGoogleTtsVoice,
@@ -41,6 +43,7 @@ import {
   type LocalModel,
 } from "../lib/settings";
 import { eraseAllData } from "../lib/db";
+import { voiceQuality } from "../lib/tts-voice";
 import { exportFeedsToOpml } from "../lib/opml";
 import {
   checkForUpdateNow,
@@ -1013,6 +1016,67 @@ function uniqueLangs(list: GoogleVoice[]): string[] {
   return Array.from(new Set(list.flatMap((v) => v.languageCodes))).sort();
 }
 
+/**
+ * Picker for the free engine's voice. "Automatic" reads each article with the
+ * best installed voice for its language; a chosen voice is used whenever it
+ * speaks the article's language.
+ */
+function SystemVoiceSettings() {
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceUri, setVoiceUri] = useState("");
+
+  useEffect(() => {
+    getSystemVoice().then(setVoiceUri).catch(console.error);
+    // macOS fills the list a moment after the first call.
+    const load = () => {
+      const list = window.speechSynthesis.getVoices().slice();
+      list.sort(
+        (a, b) =>
+          a.lang.localeCompare(b.lang) ||
+          voiceQuality(b.name) - voiceQuality(a.name) ||
+          a.name.localeCompare(b.name),
+      );
+      setVoices(list);
+    };
+    load();
+    window.speechSynthesis.addEventListener("voiceschanged", load);
+    return () =>
+      window.speechSynthesis.removeEventListener("voiceschanged", load);
+  }, []);
+
+  function choose(uri: string) {
+    setVoiceUri(uri);
+    setSystemVoice(uri).catch(console.error);
+  }
+
+  return (
+    <div className="space-y-2">
+      <p className="text-sm font-headline font-semibold text-on-surface">
+        Voice
+      </p>
+      <select
+        value={voiceUri}
+        onChange={(e) => choose(e.target.value)}
+        aria-label="System voice"
+        className="w-full ghost-border bg-surface-container-low px-3 py-2 text-xs font-body text-on-surface focus:outline-none focus:ring-1 focus:ring-primary"
+      >
+        <option value="">Automatic: best voice for each article</option>
+        {voices.map((v) => (
+          <option key={v.voiceURI} value={v.voiceURI}>
+            {v.name} · {v.lang}
+          </option>
+        ))}
+      </select>
+      <p className="text-xs font-body text-on-surface-variant">
+        Articles in another language use the best voice installed for it.
+        Premium and Enhanced voices sound much better: download them in macOS
+        System Settings → Accessibility → Spoken Content → System Voice → Manage
+        Voices.
+      </p>
+    </div>
+  );
+}
+
 function TtsSection() {
   const [engine, setEngine] = useState<TtsEngine>("system");
   const [key, setKey] = useState("");
@@ -1132,13 +1196,7 @@ function TtsSection() {
           ))}
         </div>
 
-        {engine === "system" && (
-          <p className="text-xs font-body text-on-surface-variant">
-            Uses your Mac's built-in speech voices. Pick or download
-            higher-quality system voices in macOS System Settings →
-            Accessibility → Spoken Content → System Voice.
-          </p>
-        )}
+        {engine === "system" && <SystemVoiceSettings />}
 
         {engine === "elevenlabs" && <ElevenLabsVoiceSettings />}
 

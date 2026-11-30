@@ -58,6 +58,61 @@ async fn google_error(context: &str, resp: reqwest::Response) -> String {
     }
 }
 
+/// Google language codes for article languages declared without a region
+/// ("de" rather than "de-DE"). Google needs a full code; a language missing
+/// here is read in the Settings language instead.
+const GOOGLE_DEFAULT_REGIONS: &[(&str, &str)] = &[
+    ("ar", "ar-XA"),
+    ("da", "da-DK"),
+    ("de", "de-DE"),
+    ("en", "en-US"),
+    ("es", "es-ES"),
+    ("fi", "fi-FI"),
+    ("fr", "fr-FR"),
+    ("hi", "hi-IN"),
+    ("it", "it-IT"),
+    ("ja", "ja-JP"),
+    ("ko", "ko-KR"),
+    ("nb", "nb-NO"),
+    ("nl", "nl-NL"),
+    ("no", "nb-NO"),
+    ("pl", "pl-PL"),
+    ("pt", "pt-BR"),
+    ("ru", "ru-RU"),
+    ("sv", "sv-SE"),
+    ("tr", "tr-TR"),
+    ("uk", "uk-UA"),
+    ("zh", "cmn-CN"),
+];
+
+fn lang_base(tag: &str) -> String {
+    tag.trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+/// The language to synthesize in: the Settings language unless the article
+/// declares a different one that Google can be asked for.
+fn google_language(settings_lang: &str, article_lang: Option<&str>) -> String {
+    let Some(article) = article_lang.map(str::trim).filter(|l| !l.is_empty()) else {
+        return settings_lang.to_string();
+    };
+    let base = lang_base(article);
+    if base == lang_base(settings_lang) {
+        return settings_lang.to_string();
+    }
+    if article.contains(['-', '_']) {
+        return article.replace('_', "-");
+    }
+    GOOGLE_DEFAULT_REGIONS
+        .iter()
+        .find(|(b, _)| *b == base)
+        .map(|(_, code)| code.to_string())
+        .unwrap_or_else(|| settings_lang.to_string())
+}
+
 /// Largest piece of text sent in one synthesis request. Google rejects input
 /// over 5,000 bytes; ElevenLabs' limits are higher, and one value keeps both
 /// safe. Leaves room for the trimming and joining around it.
@@ -216,7 +271,11 @@ pub async fn list_tts_voices() -> Result<Vec<Voice>, String> {
 /// returning base64-encoded audio. The selected voice (and its language code)
 /// are read from the settings store; both fall back to a US English default.
 #[tauri::command]
-pub async fn synthesize_speech(text: String, app: AppHandle) -> Result<String, String> {
+pub async fn synthesize_speech(
+    text: String,
+    lang: Option<String>,
+    app: AppHandle,
+) -> Result<String, String> {
     if text.trim().is_empty() {
         return Err("Text is empty".to_string());
     }
@@ -226,11 +285,14 @@ pub async fn synthesize_speech(text: String, app: AppHandle) -> Result<String, S
     let store = app
         .store("settings.json")
         .map_err(|e| format!("Store error: {e}"))?;
-    let lang = store
+    let settings_lang = store
         .get("tts_voice_lang")
         .and_then(|v| v.as_str().map(str::to_string))
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_LANG.to_string());
+    // An article in another language is read in that language; Google then
+    // picks the voice, since the saved one only speaks the Settings language.
+    let lang = google_language(&settings_lang, lang.as_deref());
     // A voice saved before the picker was filtered may be one of the Gemini
     // names, and a voice only ever belongs to one language, so a saved voice can
     // also disagree with the saved language. Either way, drop the name and let
@@ -407,6 +469,27 @@ pub async fn synthesize_speech_elevenlabs(text: String, app: AppHandle) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_the_settings_language_for_unknown_or_matching_articles() {
+        assert_eq!(google_language("en-GB", None), "en-GB");
+        assert_eq!(google_language("en-GB", Some("  ")), "en-GB");
+        assert_eq!(google_language("en-GB", Some("en")), "en-GB");
+        assert_eq!(google_language("en-GB", Some("en-US")), "en-GB");
+    }
+
+    #[test]
+    fn switches_to_the_article_language_when_it_differs() {
+        assert_eq!(google_language("en-US", Some("de-AT")), "de-AT");
+        assert_eq!(google_language("en-US", Some("pt_PT")), "pt-PT");
+        assert_eq!(google_language("en-US", Some("de")), "de-DE");
+        assert_eq!(google_language("en-US", Some("zh")), "cmn-CN");
+    }
+
+    #[test]
+    fn falls_back_to_settings_for_a_bare_language_google_lacks_a_default_for() {
+        assert_eq!(google_language("en-US", Some("xx")), "en-US");
+    }
 
     #[test]
     fn short_text_is_one_piece() {
