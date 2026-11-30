@@ -40,6 +40,7 @@ import { useReader } from "../lib/reader-context";
 import { isYouTubeWatch } from "../lib/feed-card";
 import { articleParagraphs, tagSpeakableBlocks } from "../lib/tts-text";
 import { nextSpeed, pickSystemVoice } from "../lib/tts-voice";
+import { useKeyboardShortcuts } from "../lib/hooks/use-keyboard-shortcuts";
 import {
   anchorFromRange,
   findRange,
@@ -2043,6 +2044,70 @@ export default function ArticlePane({
           onCycleSpeed: cycleSpeed,
         }
       : undefined;
+
+  /** Play from the top, resume, or pause: the `p` key and media keys. */
+  function togglePlayback() {
+    if (!speechControls) return;
+    if (speechState === "playing") pauseSpeech();
+    else speechControls.onPlay();
+  }
+
+  function skipParagraph(delta: number) {
+    if (speechState === "idle" || currentParagraphIndex === null) return;
+    const target = Math.min(
+      Math.max(currentParagraphIndex + delta, 0),
+      paragraphs.length - 1,
+    );
+    jumpToParagraph(target);
+  }
+
+  useKeyboardShortcuts({ p: togglePlayback });
+
+  // Media keys, AirPods and Now Playing. Only real audio (the Google and
+  // ElevenLabs engines) reaches them: macOS doesn't route media keys to the
+  // system voice, which isn't media playback. The handlers go through a ref so
+  // they always see the current state.
+  const mediaHandlersRef = useRef({ togglePlayback, skipParagraph });
+  useEffect(() => {
+    mediaHandlersRef.current = { togglePlayback, skipParagraph };
+  });
+  const mediaTitle = result.state === "ok" ? result.title : title;
+  const mediaArtist = result.state === "ok" ? result.siteName : null;
+  useEffect(() => {
+    const session =
+      typeof navigator !== "undefined" ? navigator.mediaSession : undefined;
+    if (!session) return;
+    if (speechState === "idle") {
+      session.metadata = null;
+      session.playbackState = "none";
+      for (const action of [
+        "play",
+        "pause",
+        "nexttrack",
+        "previoustrack",
+      ] as const) {
+        session.setActionHandler(action, null);
+      }
+      return;
+    }
+    session.metadata = new MediaMetadata({
+      title: mediaTitle ?? "Article",
+      artist: mediaArtist ?? "Feedlight",
+    });
+    session.playbackState = speechState === "playing" ? "playing" : "paused";
+    session.setActionHandler("play", () =>
+      mediaHandlersRef.current.togglePlayback(),
+    );
+    session.setActionHandler("pause", () =>
+      mediaHandlersRef.current.togglePlayback(),
+    );
+    session.setActionHandler("nexttrack", () =>
+      mediaHandlersRef.current.skipParagraph(1),
+    );
+    session.setActionHandler("previoustrack", () =>
+      mediaHandlersRef.current.skipParagraph(-1),
+    );
+  }, [speechState, mediaTitle, mediaArtist]);
 
   const keyPointsControls: KeyPointsControls | undefined =
     !isYT && result.state === "ok" && aiSettings?.enabled

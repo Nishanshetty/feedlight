@@ -11,6 +11,7 @@ const SHORTCUTS: [string, string][] = [
   ["s", "Toggle saved"],
   ["Shift+A", "Mark all visible items as read"],
   ["Escape", "Close article pane"],
+  ["p", "Play / pause read aloud"],
   ["?", "Show this help"],
 ];
 
