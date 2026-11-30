@@ -20,6 +20,8 @@ import {
   setObsidianVaultPath,
   getGoogleTtsApiKey,
   setGoogleTtsApiKey,
+  getSystemVoice,
+  setSystemVoice,
   getTtsEngine,
   setTtsEngine,
   getGoogleTtsVoice,
@@ -41,6 +43,13 @@ import {
   type LocalModel,
 } from "../lib/settings";
 import { eraseAllData } from "../lib/db";
+import {
+  audioUrlFromBase64,
+  langBase,
+  loadSystemVoices,
+  voiceQuality,
+  type SystemVoice,
+} from "../lib/tts-voice";
 import { exportFeedsToOpml } from "../lib/opml";
 import {
   checkForUpdateNow,
@@ -1013,6 +1022,126 @@ function uniqueLangs(list: GoogleVoice[]): string[] {
   return Array.from(new Set(list.flatMap((v) => v.languageCodes))).sort();
 }
 
+/** What the Preview button says. */
+const PREVIEW_TEXT = "This is how your articles will sound with this voice.";
+
+/**
+ * Picker for the free engine's voice: the Mac's installed voices (through
+ * `say`, which, unlike the webview, can use downloaded Enhanced and Premium
+ * voices). "Automatic" reads each article with the best installed voice for
+ * its language; a chosen voice reads articles in its language, and the others
+ * get the best voice installed for theirs.
+ */
+function SystemVoiceSettings() {
+  const [voices, setVoices] = useState<SystemVoice[] | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [voiceName, setVoiceName] = useState("");
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getSystemVoice().then(setVoiceName).catch(console.error);
+    loadSystemVoices()
+      .then((list) => {
+        const own = langBase(navigator.language);
+        setVoices(
+          list
+            .slice()
+            .sort(
+              (a, b) =>
+                Number(langBase(b.lang) === own) -
+                  Number(langBase(a.lang) === own) ||
+                a.lang.localeCompare(b.lang) ||
+                voiceQuality(b.name) - voiceQuality(a.name) ||
+                a.name.localeCompare(b.name),
+            ),
+        );
+      })
+      .catch(() => setUnavailable(true));
+  }, []);
+
+  function choose(name: string) {
+    setVoiceName(name);
+    setSystemVoice(name).catch(console.error);
+  }
+
+  async function preview() {
+    setPreviewing(true);
+    setPreviewError(null);
+    try {
+      const b64 = await invoke<string>("synthesize_speech_system", {
+        text: PREVIEW_TEXT,
+        voice: voiceName || null,
+      });
+      const url = audioUrlFromBase64(b64);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (e) {
+      setPreviewError(String(e));
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  if (unavailable) {
+    return (
+      <p className="text-xs font-body text-on-surface-variant">
+        Uses your computer's built-in speech voices.
+      </p>
+    );
+  }
+
+  const chosen = voices?.find((v) => v.name === voiceName);
+  const chosenLanguage = chosen
+    ? (new Intl.DisplayNames(undefined, { type: "language" }).of(
+        langBase(chosen.lang) ?? chosen.lang,
+      ) ?? chosen.lang)
+    : null;
+
+  return (
+    <div className="space-y-2">
+      <p className="text-sm font-headline font-semibold text-on-surface">
+        Voice
+      </p>
+      <div className="flex gap-2">
+        <select
+          value={voiceName}
+          onChange={(e) => choose(e.target.value)}
+          aria-label="System voice"
+          disabled={!voices}
+          className="min-w-0 flex-1 ghost-border bg-surface-container-low px-3 py-2 text-xs font-body text-on-surface focus:outline-none focus:ring-1 focus:ring-primary"
+        >
+          <option value="">Automatic: best voice for each article</option>
+          {(voices ?? []).map((v) => (
+            <option key={v.name} value={v.name}>
+              {v.name} · {v.lang}
+            </option>
+          ))}
+        </select>
+        <button
+          onClick={() => void preview()}
+          disabled={previewing || !voices}
+          className="shrink-0 ghost-border bg-surface-container-low px-3 py-2 text-ui-small font-label font-semibold text-on-surface-variant hover:text-on-surface disabled:opacity-40"
+        >
+          {previewing ? "Playing…" : "Preview"}
+        </button>
+      </div>
+      {previewError && (
+        <p className="text-ui-small font-body text-error">✗ {previewError}</p>
+      )}
+      <p className="text-xs font-body text-on-surface-variant">
+        {chosenLanguage
+          ? `Used for ${chosenLanguage} articles; other languages use the best voice installed for them.`
+          : "Each article is read with the best voice installed for its language."}{" "}
+        Premium and Enhanced voices sound much better: download them in macOS
+        System Settings → Accessibility → Spoken Content → System Voice → Manage
+        Voices, then restart Feedlight.
+      </p>
+    </div>
+  );
+}
+
 function TtsSection() {
   const [engine, setEngine] = useState<TtsEngine>("system");
   const [key, setKey] = useState("");
@@ -1132,13 +1261,7 @@ function TtsSection() {
           ))}
         </div>
 
-        {engine === "system" && (
-          <p className="text-xs font-body text-on-surface-variant">
-            Uses your Mac's built-in speech voices. Pick or download
-            higher-quality system voices in macOS System Settings →
-            Accessibility → Spoken Content → System Voice.
-          </p>
-        )}
+        {engine === "system" && <SystemVoiceSettings />}
 
         {engine === "elevenlabs" && <ElevenLabsVoiceSettings />}
 
@@ -1402,6 +1525,8 @@ function DangerZoneSection() {
     try {
       await eraseAllData();
       await resetSettings();
+      // Read-aloud audio of past articles, kept only on this Mac.
+      await invoke("clear_tts_cache");
       window.location.reload();
     } catch (err) {
       setState("error");

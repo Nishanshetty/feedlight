@@ -53,6 +53,21 @@ export async function setTtsEngine(engine: TtsEngine): Promise<void> {
   await store.save();
 }
 
+/**
+ * The macOS voice the free engine prefers (a `voiceURI`), or "" for automatic:
+ * the best installed voice for each article's language.
+ */
+export async function getSystemVoice(): Promise<string> {
+  const store = await getStore();
+  return (await store.get<string>("tts_system_voice")) ?? "";
+}
+
+export async function setSystemVoice(voiceUri: string): Promise<void> {
+  const store = await getStore();
+  await store.set("tts_system_voice", voiceUri);
+  await store.save();
+}
+
 export type GoogleTtsVoice = { name: string; lang: string };
 
 export async function getGoogleTtsVoice(): Promise<GoogleTtsVoice | null> {

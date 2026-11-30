@@ -9,6 +9,7 @@ import {
   getAiSettings,
   aiConfig,
   getObsidianVaultPath,
+  getSystemVoice,
   getTtsEngine,
   getGoogleTtsApiKey,
   getElevenLabsApiKey,
@@ -37,6 +38,15 @@ import {
 } from "../lib/db";
 import { useReader } from "../lib/reader-context";
 import { isYouTubeWatch } from "../lib/feed-card";
+import { articleParagraphs, tagSpeakableBlocks } from "../lib/tts-text";
+import {
+  asVoiceLike,
+  audioUrlFromBase64,
+  loadSystemVoices,
+  nextSpeed,
+  pickSystemVoice,
+} from "../lib/tts-voice";
+import { useKeyboardShortcuts } from "../lib/hooks/use-keyboard-shortcuts";
 import {
   anchorFromRange,
   findRange,
@@ -65,6 +75,8 @@ type ExtractResult =
       byline: string | null;
       siteName: string | null;
       content: string;
+      /** The article's language, when the page declares one. */
+      lang?: string | null;
     };
 
 type SpeechState = "idle" | "playing" | "paused";
@@ -132,33 +144,6 @@ type ReaderSettings = {
   onChangeColumnWidth: (w: "narrow" | "medium" | "wide") => void;
   onChangeLineHeight: (lh: "compact" | "normal" | "roomy") => void;
 };
-
-function getParagraphs(html: string): string[] {
-  if (typeof window === "undefined") return [];
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const elements = doc.body.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li");
-  const paragraphs: string[] = [];
-  elements.forEach((el) => {
-    const text = el.textContent?.trim();
-    if (text) paragraphs.push(text);
-  });
-  if (paragraphs.length === 0) {
-    const fallback = doc.body.textContent?.trim();
-    if (fallback) paragraphs.push(fallback);
-  }
-  return paragraphs;
-}
-
-function tagParagraphsForTts(html: string): string {
-  if (typeof window === "undefined") return html;
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const elements = doc.body.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li");
-  let idx = 0;
-  elements.forEach((el) => {
-    if (el.textContent?.trim()) el.setAttribute("data-tts-idx", String(idx++));
-  });
-  return doc.body.innerHTML;
-}
 
 /// Circular-mean hue of an image's colorful pixels, or null if the image is
 /// mostly gray/dark/light (in which case the theme's default accent is kept).
@@ -229,13 +214,6 @@ function parseLinkPreview(html: string, href: string): LinkPreviewData | null {
     description: og("og:description") || meta("description"),
     image,
   };
-}
-
-function b64ToAudioUrl(b64: string): string {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
 }
 
 // ─── TagBar ───────────────────────────────────────────────────────────────────
@@ -1161,16 +1139,29 @@ export default function ArticlePane({
   const lastTtsScrollRef = useRef<number | null>(null);
   const [speed, setSpeed] = useState(1);
   const speedRef = useRef(1);
+  // Why read-aloud stopped, and where, so the reader can offer a retry.
+  const [speechError, setSpeechError] = useState<{
+    message: string;
+    index: number;
+  } | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  // Web Speech utterance for the free "system" engine.
+  // Web Speech utterance, for the "web" fallback engine.
   const utterRef = useRef<SpeechSynthesisUtterance | null>(null);
-  // Engine resolved once per playback session: "google" only when selected AND
-  // a key exists, otherwise "system".
-  const engineRef = useRef<TtsEngine>("system");
+  // Engine resolved once per playback session. "system" is the Mac's own
+  // voices through `say`, played as audio like the cloud engines; "web" is
+  // the webview's Web Speech API, used only where `say` isn't available
+  // (WebKit hides downloaded voices from it). A cloud engine without a key
+  // falls back to whichever of the two works.
+  const engineRef = useRef<TtsEngine | "web">("system");
+  const freeEngineRef = useRef<"system" | "web">("system");
+  // System voice picked in Settings ("" = automatic), read once per session,
+  // and the installed voice chosen for this article.
+  const systemVoiceRef = useRef("");
+  const nativeVoiceRef = useRef<string | null>(null);
   const isPlayingRef = useRef(false);
   // Incremented on stop/jump so stale in-flight synthesis results are discarded
   const playSessionRef = useRef(0);
-  // Google TTS only: paragraph index -> in-flight/resolved base64 audio promise.
+  // Audio engines: paragraph index -> in-flight/resolved base64 audio promise.
   // Lets us synthesize the next paragraph while the current one plays, hiding
   // the network round-trip. Cleared on stop/jump (see stopSpeech/jumpToParagraph).
   const ttsCacheRef = useRef(new Map<number, Promise<string>>());
@@ -1247,14 +1238,16 @@ export default function ArticlePane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isYT, url]);
 
+  const articleLang = result.state === "ok" ? (result.lang ?? null) : null;
+
   const paragraphs = useMemo(() => {
     if (result.state !== "ok") return [];
-    return [result.title, ...getParagraphs(result.content)];
+    return [result.title, ...articleParagraphs(result.content)];
   }, [result]);
 
   const taggedContent = useMemo(() => {
     if (result.state !== "ok") return "";
-    return tagParagraphsForTts(result.content);
+    return tagSpeakableBlocks(result.content);
   }, [result]);
 
   const readMinutes = useMemo(() => {
@@ -1554,6 +1547,7 @@ export default function ArticlePane({
     restoredRef.current = false;
     scrollRef.current?.scrollTo({ top: 0 });
     stopSpeech();
+    setSpeechError(null);
     setChatOpen(false);
     setChatMessages([]);
     setChatLoading(false);
@@ -1628,6 +1622,7 @@ export default function ArticlePane({
           byline: article.byline ?? null,
           siteName: article.siteName ?? null,
           content: DOMPurify.sanitize(article.content ?? ""),
+          lang: article.lang ?? null,
         });
       } catch (err) {
         if (!stale) setResult({ state: "error", message: String(err) });
@@ -1702,7 +1697,7 @@ export default function ArticlePane({
     }
 
     setTakeawaysLoading(true);
-    const text = getParagraphs(result.content).join("\n\n");
+    const text = articleParagraphs(result.content).join("\n\n");
     try {
       const points = await invoke<string[]>("key_takeaways", {
         config,
@@ -1837,6 +1832,12 @@ export default function ArticlePane({
     setCurrentParagraphIndex(null);
   }
 
+  /** Stops reading and says why, instead of skipping on in silence. */
+  function failSpeech(index: number, reason: string) {
+    stopSpeech();
+    setSpeechError({ index, message: reason });
+  }
+
   function jumpToParagraph(index: number) {
     playSessionRef.current++;
     ttsCacheRef.current.clear();
@@ -1854,19 +1855,23 @@ export default function ArticlePane({
   function synthParagraph(index: number): Promise<string> {
     const cached = ttsCacheRef.current.get(index);
     if (cached) return cached;
-    const cmd =
-      engineRef.current === "elevenlabs"
-        ? "synthesize_speech_elevenlabs"
-        : "synthesize_speech";
-    const promise = invoke<string>(cmd, { text: paragraphs[index] });
+    const text = paragraphs[index];
+    const promise =
+      engineRef.current === "system"
+        ? invoke<string>("synthesize_speech_system", {
+            text,
+            voice: nativeVoiceRef.current,
+          })
+        : engineRef.current === "elevenlabs"
+          ? invoke<string>("synthesize_speech_elevenlabs", { text })
+          : invoke<string>("synthesize_speech", { text, lang: articleLang });
     promise.catch(() => ttsCacheRef.current.delete(index));
     ttsCacheRef.current.set(index, promise);
     return promise;
   }
 
   function cycleSpeed() {
-    const SPEEDS = [1, 1.25, 1.5, 2];
-    const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
+    const next = nextSpeed(speed);
     setSpeed(next);
     speedRef.current = next;
     if (audioRef.current) audioRef.current.playbackRate = next;
@@ -1874,7 +1879,7 @@ export default function ArticlePane({
     // A speaking system-voice utterance can't change rate mid-flight; restart
     // the current paragraph so the new speed takes effect immediately.
     if (
-      engineRef.current === "system" &&
+      engineRef.current === "web" &&
       speechState === "playing" &&
       currentParagraphIndex !== null
     ) {
@@ -1882,26 +1887,42 @@ export default function ArticlePane({
     }
   }
 
-  /** Resolves the engine once, then starts reading from the top. */
-  async function startSpeech() {
+  /** Resolves the engine once, then starts reading at `from` (the top). */
+  async function startSpeech(from = 0) {
+    setSpeechError(null);
     ttsCacheRef.current.clear(); // drop any audio synthesized with a previous engine
+    systemVoiceRef.current = await getSystemVoice().catch(() => "");
+    try {
+      const voices = await loadSystemVoices();
+      freeEngineRef.current = "system";
+      nativeVoiceRef.current =
+        pickSystemVoice(
+          asVoiceLike(voices),
+          articleLang,
+          systemVoiceRef.current || null,
+        )?.name ?? null;
+    } catch {
+      freeEngineRef.current = "web";
+      nativeVoiceRef.current = null;
+    }
+    const free = freeEngineRef.current;
     try {
       const pref = await getTtsEngine();
       if (pref === "google") {
         engineRef.current = (await getGoogleTtsApiKey()).trim()
           ? "google"
-          : "system";
+          : free;
       } else if (pref === "elevenlabs") {
         engineRef.current = (await getElevenLabsApiKey()).trim()
           ? "elevenlabs"
-          : "system";
+          : free;
       } else {
-        engineRef.current = "system";
+        engineRef.current = free;
       }
     } catch {
-      engineRef.current = "system";
+      engineRef.current = free;
     }
-    playParagraph(0);
+    playParagraph(from);
   }
 
   async function playParagraph(index: number) {
@@ -1915,22 +1936,36 @@ export default function ArticlePane({
     setSpeechState("playing");
     isPlayingRef.current = true;
 
-    // Free, offline system voice via the webview's Web Speech API.
-    if (engineRef.current === "system") {
+    // Fallback: the webview's Web Speech API.
+    if (engineRef.current === "web") {
       const utter = new SpeechSynthesisUtterance(paragraphs[index]);
       utter.rate = speedRef.current;
+      const voice = pickSystemVoice(
+        window.speechSynthesis.getVoices(),
+        articleLang,
+        systemVoiceRef.current || null,
+      );
+      if (voice) utter.voice = voice;
+      const utterLang = voice?.lang || articleLang;
+      if (utterLang) utter.lang = utterLang;
       utterRef.current = utter;
       const advance = () => {
         if (isPlayingRef.current && playSessionRef.current === session)
           playParagraph(index + 1);
       };
       utter.onend = advance;
-      utter.onerror = advance;
+      utter.onerror = (e) => {
+        // Pausing, stopping and jumping cancel the utterance; that's not a
+        // failure.
+        if (e.error === "interrupted" || e.error === "canceled") return;
+        if (isPlayingRef.current && playSessionRef.current === session)
+          failSpeech(index, `The system voice failed (${e.error}).`);
+      };
       window.speechSynthesis.speak(utter);
       return;
     }
 
-    // Google Cloud TTS via the user's API key.
+    // Audio engines: the Mac's voices, Google or ElevenLabs.
     try {
       const b64 = await synthParagraph(index);
       if (!isPlayingRef.current || playSessionRef.current !== session) return;
@@ -1942,7 +1977,7 @@ export default function ArticlePane({
         synthParagraph(index + 1).catch(() => {});
       }
 
-      const audioUrl = b64ToAudioUrl(b64);
+      const audioUrl = audioUrlFromBase64(b64);
       const audio = new Audio(audioUrl);
       audio.playbackRate = speedRef.current;
       audioRef.current = audio;
@@ -1955,7 +1990,7 @@ export default function ArticlePane({
       audio.onerror = () => {
         URL.revokeObjectURL(audioUrl);
         if (isPlayingRef.current && playSessionRef.current === session)
-          playParagraph(index + 1);
+          failSpeech(index, "The audio couldn't be played.");
       };
 
       if (isPlayingRef.current) await audio.play();
@@ -1963,28 +1998,27 @@ export default function ArticlePane({
     } catch (err) {
       // Key missing/invalid — fall back to the free system voice for this session.
       if (String(err).includes("no_api_key")) {
-        engineRef.current = "system";
+        engineRef.current = freeEngineRef.current;
         if (isPlayingRef.current && playSessionRef.current === session)
           playParagraph(index);
         return;
       }
-      console.error("TTS error:", err);
       if (isPlayingRef.current && playSessionRef.current === session)
-        playParagraph(index + 1);
+        failSpeech(index, String(err));
     }
   }
 
   function pauseSpeech() {
     isPlayingRef.current = false;
     audioRef.current?.pause();
-    if (engineRef.current === "system") window.speechSynthesis.pause();
+    if (engineRef.current === "web") window.speechSynthesis.pause();
     setSpeechState("paused");
   }
 
   function resumeSpeech() {
     setSpeechState("playing");
     isPlayingRef.current = true;
-    if (engineRef.current === "system") {
+    if (engineRef.current === "web") {
       if (utterRef.current) window.speechSynthesis.resume();
       else playParagraph(currentParagraphIndex ?? 0);
     } else if (audioRef.current) {
@@ -2032,6 +2066,69 @@ export default function ArticlePane({
         }
       : undefined;
 
+  /** Play from the top, resume, or pause: the `p` key and media keys. */
+  function togglePlayback() {
+    if (!speechControls) return;
+    if (speechState === "playing") pauseSpeech();
+    else speechControls.onPlay();
+  }
+
+  function skipParagraph(delta: number) {
+    if (speechState === "idle" || currentParagraphIndex === null) return;
+    const target = Math.min(
+      Math.max(currentParagraphIndex + delta, 0),
+      paragraphs.length - 1,
+    );
+    jumpToParagraph(target);
+  }
+
+  useKeyboardShortcuts({ p: togglePlayback });
+
+  // Media keys, AirPods and Now Playing. Every engine plays real audio except
+  // the Web Speech fallback, which macOS doesn't treat as media. The handlers
+  // go through a ref so they always see the current state.
+  const mediaHandlersRef = useRef({ togglePlayback, skipParagraph });
+  useEffect(() => {
+    mediaHandlersRef.current = { togglePlayback, skipParagraph };
+  });
+  const mediaTitle = result.state === "ok" ? result.title : title;
+  const mediaArtist = result.state === "ok" ? result.siteName : null;
+  useEffect(() => {
+    const session =
+      typeof navigator !== "undefined" ? navigator.mediaSession : undefined;
+    if (!session) return;
+    if (speechState === "idle") {
+      session.metadata = null;
+      session.playbackState = "none";
+      for (const action of [
+        "play",
+        "pause",
+        "nexttrack",
+        "previoustrack",
+      ] as const) {
+        session.setActionHandler(action, null);
+      }
+      return;
+    }
+    session.metadata = new MediaMetadata({
+      title: mediaTitle ?? "Article",
+      artist: mediaArtist ?? "Feedlight",
+    });
+    session.playbackState = speechState === "playing" ? "playing" : "paused";
+    session.setActionHandler("play", () =>
+      mediaHandlersRef.current.togglePlayback(),
+    );
+    session.setActionHandler("pause", () =>
+      mediaHandlersRef.current.togglePlayback(),
+    );
+    session.setActionHandler("nexttrack", () =>
+      mediaHandlersRef.current.skipParagraph(1),
+    );
+    session.setActionHandler("previoustrack", () =>
+      mediaHandlersRef.current.skipParagraph(-1),
+    );
+  }, [speechState, mediaTitle, mediaArtist]);
+
   const keyPointsControls: KeyPointsControls | undefined =
     !isYT && result.state === "ok" && aiSettings?.enabled
       ? {
@@ -2064,7 +2161,7 @@ export default function ArticlePane({
 
   async function handleChatSend(question: string) {
     if (!aiSettings || result.state !== "ok") return;
-    const articleText = getParagraphs(result.content).join(" ");
+    const articleText = articleParagraphs(result.content).join(" ");
     const newMessages: ChatMessageEntry[] = [
       ...chatMessages,
       { role: "user", content: question },
@@ -2227,7 +2324,7 @@ export default function ArticlePane({
   function openChatPanel() {
     if (!chatOpen) {
       if (chatMessages.length === 0 && result.state === "ok") {
-        fetchSuggestions(getParagraphs(result.content).join(" "), []);
+        fetchSuggestions(articleParagraphs(result.content).join(" "), []);
       }
       setChatOpen(true);
     }
@@ -2243,7 +2340,7 @@ export default function ArticlePane({
               chatMessages.length === 0 &&
               result.state === "ok"
             ) {
-              const articleText = getParagraphs(result.content).join(" ");
+              const articleText = articleParagraphs(result.content).join(" ");
               fetchSuggestions(articleText, []);
             }
             setChatOpen(!chatOpen);
@@ -2462,6 +2559,29 @@ export default function ArticlePane({
           }
         />
         {tagItemId && <TagBar itemId={tagItemId} />}
+        {speechError && (
+          <div
+            role="alert"
+            className="flex items-start gap-3 border-b border-reader-border bg-reader-hover/40 px-5 py-2.5"
+          >
+            <p className="min-w-0 flex-1 break-words font-label text-ui-small text-reader-text">
+              Read aloud stopped: {speechError.message}
+            </p>
+            <button
+              onClick={() => void startSpeech(speechError.index)}
+              className="shrink-0 font-label text-ui-small font-semibold text-reader-primary hover:underline"
+            >
+              Retry
+            </button>
+            <button
+              onClick={() => setSpeechError(null)}
+              aria-label="Dismiss"
+              className="shrink-0 font-label text-ui-small text-reader-text-muted hover:text-reader-text"
+            >
+              ✕
+            </button>
+          </div>
+        )}
         <div
           ref={scrollRef}
           onScroll={handleScroll}
