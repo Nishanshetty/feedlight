@@ -133,6 +133,11 @@ const toc = [
           <li>Open the <code>.dmg</code> and drag <strong>Feedlight</strong> into your <strong>Applications</strong> folder.</li>
           <li>Launch it from Applications or Spotlight.</li>
         </ol>
+        <p>Or install it with <a href="https://brew.sh" target="_blank" rel="noopener noreferrer">Homebrew</a>:</p>
+        <pre><code>brew tap nishanshetty/feedlight
+brew trust nishanshetty/feedlight
+brew install --cask feedlight</code></pre>
+        <p>Recent versions of Homebrew ask you to trust a tap once before installing from it; that's the second line. Feedlight updates itself, so <code>brew upgrade</code> isn't needed.</p>
 
         <h3>Build from source</h3>
         <p>If you'd rather build it yourself, you'll need <a href="https://rustup.rs" target="_blank" rel="noopener noreferrer">Rust</a> 1.80+, Node.js 22.10+, and the Xcode Command Line Tools.</p>
