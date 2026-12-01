@@ -177,7 +177,7 @@ npm run tauri build    # production .dmg + .app</code></pre>
         </ul>
 
         <figure>
-          <img src={`${base}/screenshots/main.webp`} alt="The Feedlight timeline showing article cards, the sidebar, and the reader" loading="lazy" />
+          <img src={`${base}/screenshots/main.webp`} alt="The Feedlight timeline showing article cards and the sidebar" loading="lazy" />
           <figcaption>The main window — sidebar of feeds and views on the left, article timeline in the center.</figcaption>
         </figure>
 
@@ -341,23 +341,42 @@ npm run tauri build    # production .dmg + .app</code></pre>
           engine in <a href="#settings">Settings → Read Aloud</a>:
         </p>
         <ul>
-          <li><strong>System</strong> — the voices built into macOS. Free, offline, and need no setup.</li>
+          <li><strong>System</strong> — the voices installed on your Mac. Free, offline, and need no setup.</li>
           <li><strong>Google</strong> — Google Cloud's higher-quality voices (including <strong>Neural2</strong>). Needs a Google Cloud API key and is billed to your own Google account.</li>
           <li><strong>ElevenLabs</strong> — premium voices on your own ElevenLabs key, billed to your ElevenLabs account.</li>
         </ul>
+        <h3>Choosing a Mac voice</h3>
+        <p>
+          With the <strong>System</strong> engine, pick a voice in <a href="#settings">Settings → Read Aloud</a> and press
+          <strong>Preview</strong> to hear it. <strong>Automatic</strong> reads every article with the best voice you have
+          installed for its language. A voice you choose reads articles in its own language; articles in other languages
+          use the best voice installed for theirs.
+        </p>
+        <p class="callout">
+          The best Mac voices are a free download: in macOS System Settings → Accessibility → Spoken Content → System
+          Voice → <strong>Manage Voices</strong>, download a <strong>Premium</strong> or <strong>Enhanced</strong> voice
+          (for example Ava (Premium) or Evan (Enhanced)), then restart Feedlight. Siri voices can't be used by other apps.
+        </p>
         <h3>Using Google Cloud voices</h3>
-        <p>System voices work out of the box. To use Google's higher-quality voices instead:</p>
+        <p>To use Google's voices instead:</p>
         <ol>
           <li>In the <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a>, enable the <strong>Cloud Text-to-Speech API</strong>.</li>
           <li>Create an <strong>API key</strong> (APIs &amp; Services → Credentials → <strong>Create credentials → API key</strong>).</li>
           <li>Paste the key into <a href="#settings">Settings → Read Aloud</a>, then choose the <strong>Google</strong> engine.</li>
-          <li>Pick a <strong>language</strong> and <strong>voice</strong> — any voice Google offers is available (the default is <code>en-US-Neural2-F</code>, a female voice).</li>
+          <li>Pick a <strong>language</strong> and <strong>voice</strong> — any voice Google offers is available (the default is <code>en-US-Neural2-F</code>, a female voice). An article in another language is read with a Google voice for that language.</li>
         </ol>
         <h3>Listen</h3>
         <p>
-          In the reader header, press <strong>Listen</strong> (the ▶ icon). Controls let you <strong>Pause</strong>,
-          <strong>Stop</strong>, and cycle <strong>playback speed</strong>. Click any paragraph — or use the
-          <strong>Listen</strong> button in the selection toolbar — to jump playback to that spot.
+          In the reader header, press <strong>Listen</strong> (the ▶ icon) or <kbd>p</kbd>. Controls let you
+          <strong>Pause</strong>, <strong>Stop</strong>, and cycle <strong>playback speed</strong> from 0.75× to 2×.
+          Click any paragraph — or use the <strong>Listen</strong> button in the selection toolbar — to jump playback to
+          that spot. The play/pause key, AirPods and Now Playing control playback too, and skip forward or back a
+          paragraph.
+        </p>
+        <p>
+          If a voice fails (a network problem, an invalid key, a used-up quota), playback stops and the reader says why,
+          with <strong>Retry</strong>. Audio you've listened to is kept on your Mac (up to 200 MB), so listening again
+          starts instantly and costs nothing; Factory Reset clears it.
         </p>
         <p class="callout">
           Your API key is stored in your Mac's keychain, never in the settings file; audio is synthesized through your
@@ -479,7 +498,7 @@ npm run tauri build    # production .dmg + .app</code></pre>
               <tr><td>YouTube</td><td>YouTube Data API Key</td><td>Lets you subscribe to <code>@handle</code> YouTube channels.</td></tr>
               <tr><td>Read Aloud</td><td>Voice engine</td><td>Choose <strong>System</strong> (free, offline), <strong>Google</strong> Cloud voices, or <strong>ElevenLabs</strong>.</td></tr>
               <tr><td>Read Aloud</td><td>API Key</td><td>A Google Cloud or ElevenLabs key, for the engine you chose. Stored in the macOS keychain.</td></tr>
-              <tr><td>Read Aloud</td><td>Voice</td><td>Pick any available voice for the engine you chose (Google defaults to <code>en-US-Neural2-F</code>).</td></tr>
+              <tr><td>Read Aloud</td><td>Voice</td><td>For System: <strong>Automatic</strong> or any voice installed on your Mac, with <strong>Preview</strong>. For Google and ElevenLabs: any voice the service offers (Google defaults to <code>en-US-Neural2-F</code>).</td></tr>
               <tr><td>AI</td><td>Enable AI Features</td><td>Turns on key points, article chat, and the digest.</td></tr>
               <tr><td>AI</td><td>Provider</td><td><strong>Local</strong> (your machine, private) or <strong>Gemini</strong> (Google, your API key).</td></tr>
               <tr><td>AI</td><td>Protocol</td><td>For Local: <strong>Ollama</strong> or <strong>OpenAI-compatible</strong> (llama.cpp, vLLM, LM Studio).</td></tr>
@@ -515,6 +534,7 @@ npm run tauri build    # production .dmg + .app</code></pre>
               <tr><td><kbd>Shift</kbd>+<kbd>A</kbd></td><td>Mark all visible items as read</td></tr>
               <tr><td><kbd>/</kbd></td><td>Search</td></tr>
               <tr><td><kbd>Esc</kbd></td><td>Close article pane</td></tr>
+              <tr><td><kbd>p</kbd></td><td>Play / pause read aloud</td></tr>
               <tr><td><kbd>⌘</kbd>+<kbd>L</kbd></td><td>Read any URL or PDF</td></tr>
               <tr><td><kbd>?</kbd></td><td>Show keyboard shortcuts</td></tr>
             </tbody>
@@ -555,7 +575,7 @@ npm run tauri build    # production .dmg + .app</code></pre>
         <p>Either the server wants a bearer token and none is saved, or it doesn't want one and an old one is still stored. Save the key under <a href="#settings">Settings → AI</a>, or press <strong>Clear</strong>. Ollama's own protocol never sends a key at all.</p>
 
         <h3>Read-aloud does nothing.</h3>
-        <p>System voices need no setup. For Google voices, make sure the Text-to-Speech API is enabled on your project and the engine is set to <strong>Google</strong>. Re-paste the API key in <a href="#settings">Settings → Read Aloud</a>.</p>
+        <p>The reader shows why playback stopped. System voices need no setup. For Google voices, make sure the Text-to-Speech API is enabled on your project and the engine is set to <strong>Google</strong>. Re-paste the API key in <a href="#settings">Settings → Read Aloud</a>.</p>
 
         <h3>Send to Obsidian fails.</h3>
         <p>The vault folder must be an existing absolute path. Double-check the path in <a href="#settings">Settings → Export</a>.</p>
