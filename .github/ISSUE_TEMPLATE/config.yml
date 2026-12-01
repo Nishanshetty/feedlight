@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/Nishanshetty/feedlight/discussions
+    about: Ask how something works, share an idea, or give feedback in Discussions. Issues are for bugs and concrete feature requests.
+  - name: Documentation
+    url: https://www.feedlight.app/docs/
+    about: Every feature and setting, explained.

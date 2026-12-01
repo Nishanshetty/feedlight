@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { Link } from "@tanstack/react-router";
@@ -52,7 +53,10 @@ import {
 } from "../lib/tts-voice";
 import { exportFeedsToOpml } from "../lib/opml";
 import {
+  BUG_REPORT_URL,
   checkForUpdateNow,
+  DISCUSSIONS_URL,
+  DOCS_URL,
   installUpdate,
   updatesDisabled,
   type Update,
@@ -1491,6 +1495,58 @@ function UpdatesSection() {
   );
 }
 
+/**
+ * Where to ask, suggest and report. Each link opens the browser only when
+ * clicked; the app itself makes no request here.
+ */
+function FeedbackSection() {
+  const links = [
+    {
+      label: "Ask a question or share an idea",
+      detail: "GitHub Discussions: questions, ideas and feedback.",
+      url: DISCUSSIONS_URL,
+    },
+    {
+      label: "Report a bug",
+      detail: "Opens a bug report on GitHub.",
+      url: BUG_REPORT_URL,
+    },
+    {
+      label: "Documentation",
+      detail: "Every feature and setting, explained.",
+      url: DOCS_URL,
+    },
+  ];
+  return (
+    <section className="space-y-3">
+      <h2 className="text-ui-small font-label font-bold uppercase tracking-[0.14em] text-outline">
+        Feedback and help
+      </h2>
+      <div className="border border-outline-variant divide-y divide-outline-variant">
+        {links.map((l) => (
+          <button
+            key={l.url}
+            onClick={() => openUrl(l.url).catch(console.error)}
+            className="flex w-full items-center justify-between gap-4 p-5 text-left transition-colors hover:bg-surface-container-low"
+          >
+            <span>
+              <span className="block text-sm font-headline font-semibold text-on-surface">
+                {l.label}
+              </span>
+              <span className="mt-0.5 block text-xs font-body text-on-surface-variant">
+                {l.detail}
+              </span>
+            </span>
+            <span aria-hidden className="text-on-surface-variant">
+              ↗
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function DangerZoneSection() {
   const [confirmText, setConfirmText] = useState("");
   const [state, setState] = useState<ResetState>("idle");
@@ -1737,6 +1793,8 @@ export default function SettingsPage() {
           </section>
 
           <UpdatesSection />
+
+          <FeedbackSection />
 
           <DangerZoneSection />
         </div>

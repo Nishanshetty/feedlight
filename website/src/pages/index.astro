@@ -4,6 +4,7 @@ import '../styles/global.css';
 
 const GITHUB_URL = 'https://github.com/nishanshetty/feedlight';
 const RELEASES_URL = 'https://github.com/nishanshetty/feedlight/releases/latest';
+const DISCUSSIONS_URL = 'https://github.com/nishanshetty/feedlight/discussions';
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 const features = [
@@ -328,6 +329,14 @@ const compareRows = [
     <div class="mx-auto flex max-w-5xl items-center justify-between">
       <span class="font-headline text-xs font-bold tracking-[0.25em] text-muted uppercase">FEEDLIGHT</span>
       <div class="flex items-center gap-6">
+        <a
+          href={DISCUSSIONS_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-xs text-muted transition-colors hover:text-cream tracking-wide"
+        >
+          Feedback
+        </a>
         <a
           href={GITHUB_URL}
           target="_blank"
