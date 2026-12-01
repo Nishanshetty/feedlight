@@ -23,6 +23,14 @@
 1. Download the DMG from the [latest release](../../releases/latest).
 2. Open it and drag **Feedlight** to Applications.
 
+Or install it with [Homebrew](https://brew.sh):
+
+```bash
+brew tap nishanshetty/feedlight
+brew trust nishanshetty/feedlight   # recent Homebrew versions ask you to trust taps once
+brew install --cask feedlight
+```
+
 Feedlight is signed and notarized by Apple, and runs on **macOS 13.3 Ventura or later**, on both Apple silicon and Intel Macs. New versions install from inside the app; see [Updates](#updates).
 
 ---
