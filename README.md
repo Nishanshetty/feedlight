@@ -2,75 +2,112 @@
 
 > **Because focus matters.**
 
-A local-first RSS reader for macOS. No accounts, no servers, no subscriptions — your feeds live on your machine.
+**Read the web without the noise.** A private RSS reader for Mac with local AI and built-in voices.
 
-<!-- TODO: add screenshot once first build is ready -->
-<!-- ![Feedlight screenshot](docs/screenshot.png) -->
+![Feedlight demo: the timeline, key points, chat, highlights and the daily digest](website/public/feedlight-demo.gif)
+
+**[Download for Mac](../../releases/latest)** · **[Website](https://www.feedlight.app)** · **[Docs](https://www.feedlight.app/docs/)**
+
+---
+
+## Why Feedlight
+
+- **Private by design.** No account, no tracking, no cloud. Your feeds, articles and highlights stay in a database on your Mac.
+- **AI that runs on your Mac.** Key points, article chat and Explain, powered by [Ollama](https://ollama.com) or any OpenAI-compatible local server. Prefer the cloud? Use Gemini with your own key.
+- **Made for reading.** A calm reader, highlights and notes you can send to Obsidian, and read aloud with your Mac's built-in voices.
+
+---
+
+## Install
+
+1. Download the DMG from the [latest release](../../releases/latest).
+2. Open it and drag **Feedlight** to Applications.
+
+Feedlight is signed and notarized by Apple, and runs on **macOS 13.3 Ventura or later**, on both Apple silicon and Intel Macs. New versions install from inside the app; see [Updates](#updates).
 
 ---
 
 ## Features
 
-- **Local-first** — all data stored in SQLite on your Mac; works fully offline. No telemetry: the only request Feedlight makes on its own (besides fetching your feeds) is a once-a-day update check to GitHub, which you can turn off in Settings
-- **Automatic updates** — new versions install in one click from inside the app, verified against the project's signing key
-- **RSS & Atom** — subscribe to any RSS/Atom feed; paste a site URL and Feedlight auto-discovers the feed
-- **YouTube channels** — subscribe to channels by URL (`/channel/`, `/user/`, or `@handle` with API key)
-- **Article timeline** — magazine-style cards or compact list density, hero lead story, article images, read-time estimates, date group headers, infinite scroll, full-text search (`/`), and a Starred view
-- **Resume reading** — scroll position is remembered per article; cards show a progress line and reopening picks up where you left off
-- **Article reader** — distraction-free reading pane powered by Mozilla Readability (same engine as Firefox Reader View), with reading progress bar, read-time estimate, link hover previews, and a per-article accent color drawn from the lead image
-- **Text to Speech** — paragraph-by-paragraph read-aloud via Google Cloud TTS (Neural2 voice), with playback speed control and click-a-paragraph to jump
-- **AI features** — key points on request, chat about any article with suggested questions, and select-text Explain/Ask — powered by a model running on your own machine — [Ollama](https://ollama.com) or any OpenAI-compatible server such as llama.cpp or LM Studio (fully private, no cloud required) — or by [Gemini](https://aistudio.google.com/apikey) with your own API key
-- **Discover** — AI-generated search queries based on your subscriptions surface fresh articles from outside your feeds (requires AI to be enabled)
-- **Background refresh** — feeds refresh automatically every 15 minutes in Rust; no browser tab needed
-- **OPML import/export** — migrate from Feedly, Inoreader, or any other reader instantly
-- **Feed analytics** — identify noisy, ignored, and dead feeds to declutter your reading list
-- **Keyboard shortcuts** — `j/k` navigate, `o/Enter` open, `m` toggle read, `s` star, `Shift+A` mark all read
-- **Reader customisation** — Light / Sepia / Slate / Dark themes, font family, font size, column width, line spacing
+**Reading**
+- **Timeline:** magazine-style cards or a compact list, grouped by day, with full-text search (`/`). Unread articles stand out with a bold title.
+- **Reader:** a distraction-free reading pane powered by Mozilla Readability (the engine behind Firefox Reader View), with three fonts, adjustable size, width and line spacing, and light or dark to match your Mac.
+- **Resume reading:** Feedlight remembers how far you got and picks up where you left off.
+- **Read any URL or PDF:** press `⌘L` to open any article link or a local PDF in the reader.
+- **Highlights and notes:** select text to highlight it or add a note; copy them as Markdown or send them to your Obsidian vault.
+
+**AI** (optional, off by default)
+- **Key points:** click ✦ for the article's main points, as many as it needs. They're saved, so reopening the article shows them again.
+- **Chat:** ask questions about the article, with suggested questions to get started.
+- **Explain / Ask:** select any passage and get an explanation, or quote it into a question.
+- **Daily digest:** a short summary of everything published in the last 24 hours.
+- **Discover:** search ideas based on your subscriptions, to find new feeds.
+
+Runs on [Ollama](https://ollama.com) or any OpenAI-compatible server (llama.cpp, LM Studio, vLLM), fully on your machine, or on [Gemini](https://aistudio.google.com/apikey) with your own key.
+
+**Listening**
+- **Read aloud** with your Mac's built-in voices, including the Premium and Enhanced ones you can download for free. Each article is read in its own language, and the current paragraph is highlighted as it plays.
+- **Controls:** `p` to play or pause, the media keys and AirPods, speeds from 0.75× to 2×, and click any paragraph to jump there.
+- **Cloud voices:** Google Cloud or ElevenLabs, with your own key.
+
+**Organising**
+- **RSS and Atom:** paste a site's address and Feedlight finds its feed.
+- **YouTube channels as feeds**, by URL or `@handle`.
+- **Folders, tags and a Saved list**, plus Today and per-feed views.
+- **OPML import and export** to move from Feedly, Inoreader or any other reader.
+- **Feed analytics** to find noisy, ignored and dead feeds.
+- **Background refresh** every 15 minutes by default (or on your own schedule).
+
+**Privacy**
+- No telemetry. Apart from fetching your feeds and the services you set up yourself (AI, cloud voices, YouTube), the only request Feedlight makes on its own is a once-a-day update check to GitHub, which you can turn off.
+- API keys are stored in the macOS keychain, never in a settings file.
+
+### Keyboard shortcuts
+
+| Key | Action |
+|-----|--------|
+| `j` / `k` | Next / previous item |
+| `o` / `Enter` | Open the article |
+| `m` | Toggle read / unread |
+| `s` | Toggle saved |
+| `Shift+A` | Mark all visible items as read |
+| `/` | Search |
+| `p` | Play / pause read aloud |
+| `⌘L` | Read any URL or PDF |
+| `Esc` | Close the article |
+| `?` | Show all shortcuts |
+
+### Screenshots
+
+![The reader with key points and article chat](website/public/screenshots/summary.webp)
+
+![Selecting text to explain, ask, listen, highlight or add a note](website/public/screenshots/highlights.webp)
 
 ---
 
-## Download
+## Updates
 
-Pre-built macOS universal binaries (arm64 + x86_64) are available on the [Releases](../../releases) page.
-
----
-
-## Build from source
-
-### Prerequisites
-
-| Tool | Version |
-|------|---------|
-| [Rust](https://rustup.rs) | 1.80+ (stable) |
-| Node.js | 18+ |
-| Xcode Command Line Tools | Any recent version |
-
-### Steps
-
-```bash
-git clone https://github.com/nishanshetty/feedlight.git
-cd feedlight
-npm install
-npm run tauri dev        # development build with hot-reload
-npm run tauri build      # production .dmg + .app
-```
-
-The production build outputs to `src-tauri/target/release/bundle/`.
+Feedlight checks for a new version at most once a day and offers to install it in one click. Every update is verified against the project's signing key before it's installed. You can turn the check off, or check right away, in **Settings → Updates**.
 
 ---
 
 ## Configuring API keys
 
-Open **Settings** (gear icon in the top bar) to configure optional integrations:
+Everything works without keys. Open **Settings** (at the bottom of the sidebar) to add optional services:
 
 | Setting | Where to get it | Used for |
-|---------|----------------|---------|
-| **YouTube Data API key** | [Google Cloud Console](https://console.cloud.google.com/) → APIs & Services → YouTube Data API v3 | Subscribing to `@handle` YouTube channels |
-| **Google Cloud TTS credentials** | GCP Console → IAM → Service Accounts → create key (JSON) | Article read-aloud feature |
+|---------|-----------------|----------|
+| **YouTube Data API key** | [Google Cloud Console](https://console.cloud.google.com/) → APIs & Services → YouTube Data API v3 | Subscribing to YouTube channels by `@handle` |
+| **Google Cloud TTS API key** | [Google Cloud Console](https://console.cloud.google.com/) → enable the Cloud Text-to-Speech API → Credentials → API key | Read aloud with Google's voices |
+| **ElevenLabs API key** | [elevenlabs.io](https://elevenlabs.io) → profile → API keys | Read aloud with ElevenLabs voices |
 | **Local API URL** | [ollama.com](https://ollama.com) (`ollama pull llama3.2`), or any OpenAI-compatible server: llama.cpp, vLLM, LM Studio | AI features, run locally. Ollama needs no key; an OpenAI-compatible server usually wants a bearer key |
 | **Gemini API key** | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | AI features, run in the cloud |
 
-Preferences live in the app data directory via `tauri-plugin-store`; API keys live in the macOS keychain, never in the plaintext store. Each key is sent only to the service it belongs to, over HTTPS. Selecting Gemini also sends **article text** to Google — every other feature, including the Local provider, keeps article content on your machine.
+Preferences live in the app data directory via `tauri-plugin-store`; API keys live in the macOS keychain, never in the plaintext store. Each key is sent only to the service it belongs to, over HTTPS. Choosing Gemini, Google or ElevenLabs sends **article text** to that service; every other feature, including the Local AI provider and the Mac's built-in voices, keeps article content on your machine.
+
+### Read-aloud voices
+
+The built-in Mac voices need no setup. For the best quality, download a **Premium** or **Enhanced** voice (for example *Ava (Premium)* or *Evan (Enhanced)*) in macOS **System Settings → Accessibility → Spoken Content → System Voice → Manage Voices**, restart Feedlight, and pick it in **Settings → Read Aloud**, where **Preview** lets you hear it first. Siri voices can't be used by other apps.
 
 ### AI setup
 
@@ -104,7 +141,31 @@ saved for the other protocol stays in the keychain, unused, until you switch bac
 2. Open Feedlight → Settings → **AI**, toggle it on, choose **Gemini**
 3. Paste the key, **Save**, then hit **Test**
 
-Either way, open any article — a sparkle button (✦) appears in the reader header.
+Either way, open any article and click ✦ in the reader header to get its key points.
+
+---
+
+## Build from source
+
+### Prerequisites
+
+| Tool | Version |
+|------|---------|
+| [Rust](https://rustup.rs) | 1.80+ (stable) |
+| Node.js | 22.10+ |
+| Xcode Command Line Tools | Any recent version |
+
+### Steps
+
+```bash
+git clone https://github.com/nishanshetty/feedlight.git
+cd feedlight
+npm install
+npm run dev:app          # development build with hot-reload, as "Feedlight Dev"
+npm run tauri build      # production .dmg + .app
+```
+
+The dev build uses its own app ID, so its data stays separate from an installed Feedlight. The production build outputs to `src-tauri/target/release/bundle/`.
 
 ---
 
@@ -113,14 +174,15 @@ Either way, open any article — a sparkle button (✦) appears in the reader he
 | Layer | Technology |
 |-------|-----------|
 | Shell | [Tauri 2](https://tauri.app) (Rust) |
-| Frontend | React 18 + TypeScript + Tailwind CSS |
+| Frontend | React 19 + TypeScript + Tailwind CSS 4 |
 | Router | TanStack Router |
 | Database | SQLite via `tauri-plugin-sql` + `sqlx` |
 | Feed parsing | [`feed-rs`](https://crates.io/crates/feed-rs) |
 | Article extraction | [`@mozilla/readability`](https://github.com/mozilla/readability) |
 | HTTP | `reqwest` (Rust) |
-| TTS auth | `jsonwebtoken` (RS256 JWT for Google OAuth2) |
 | AI | [Ollama](https://ollama.com) or any OpenAI-compatible local server, or the Gemini REST API |
+| Read aloud | macOS `say` for the built-in voices; Google Cloud TTS and ElevenLabs REST APIs |
+| Secrets | macOS keychain via `security-framework` |
 | Settings | `tauri-plugin-store` |
 
 ---
@@ -139,6 +201,7 @@ src-tauri/            # Rust / Tauri backend
     crawler.rs        # background feed refresh loop
     lib.rs            # Tauri app setup
   migrations/         # SQLite schema
+website/              # feedlight.app (Astro)
 ```
 
 For a deeper dive — architecture, full DB schema, the Rust command/IPC surface, and
