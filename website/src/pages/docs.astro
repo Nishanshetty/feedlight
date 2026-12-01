@@ -4,6 +4,8 @@ import '../styles/global.css';
 
 const GITHUB_URL = 'https://github.com/nishanshetty/feedlight';
 const RELEASES_URL = 'https://github.com/nishanshetty/feedlight/releases/latest';
+const DISCUSSIONS_URL = 'https://github.com/nishanshetty/feedlight/discussions';
+const BUG_REPORT_URL = 'https://github.com/nishanshetty/feedlight/issues/new?template=bug_report.md';
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 // Sidebar table of contents — keep ids in sync with section headings below.
@@ -54,6 +56,7 @@ const toc = [
       { id: 'shortcuts', label: 'Keyboard shortcuts' },
       { id: 'privacy', label: 'Privacy & data' },
       { id: 'troubleshooting', label: 'Troubleshooting' },
+      { id: 'feedback', label: 'Feedback and help' },
     ],
   },
 ];
@@ -580,9 +583,16 @@ npm run tauri build    # production .dmg + .app</code></pre>
         <h3>Send to Obsidian fails.</h3>
         <p>The vault folder must be an existing absolute path. Double-check the path in <a href="#settings">Settings → Export</a>.</p>
 
+        <!-- ════════════════════ FEEDBACK ════════════════════ -->
+        <h2 id="feedback">Feedback and help</h2>
+        <ul>
+          <li><strong>Questions, ideas and feedback:</strong> <a href={DISCUSSIONS_URL} target="_blank" rel="noopener noreferrer">GitHub Discussions</a>. Ask how something works, suggest a feature, or tell us what you think.</li>
+          <li><strong>Found a bug?</strong> <a href={BUG_REPORT_URL} target="_blank" rel="noopener noreferrer">Report it on GitHub</a>, with your macOS and Feedlight versions and the steps to reproduce it.</li>
+        </ul>
+        <p>You'll find the same links in the app under <strong>Settings → Feedback and help</strong>.</p>
+
         <hr />
         <p class="text-muted">
-          Still stuck? Open an issue on <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer">GitHub</a>.
           Feedlight is free and open source under the MIT license.
         </p>
       </main>
@@ -593,9 +603,14 @@ npm run tauri build    # production .dmg + .app</code></pre>
   <footer class="border-t border-border px-6 py-8">
     <div class="mx-auto flex max-w-6xl items-center justify-between">
       <span class="font-headline text-xs font-bold tracking-[0.25em] text-muted uppercase">FEEDLIGHT</span>
-      <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" class="text-xs text-muted transition-colors hover:text-cream tracking-wide">
-        Open source on GitHub
-      </a>
+      <div class="flex items-center gap-6">
+        <a href={DISCUSSIONS_URL} target="_blank" rel="noopener noreferrer" class="text-xs text-muted transition-colors hover:text-cream tracking-wide">
+          Feedback
+        </a>
+        <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" class="text-xs text-muted transition-colors hover:text-cream tracking-wide">
+          Open source on GitHub
+        </a>
+      </div>
     </div>
   </footer>
 </Layout>

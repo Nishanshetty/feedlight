@@ -209,6 +209,15 @@ a feature → code map — see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
+## Feedback
+
+- **Questions, ideas and feedback:** [GitHub Discussions](../../discussions)
+- **Found a bug?** [Open a bug report](../../issues/new?template=bug_report.md)
+
+The same links are in the app under **Settings → Feedback and help**.
+
+---
+
 ## Contributing
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for dev

@@ -94,3 +94,13 @@ export async function installUpdate(
 /** Where to send people when an in-app install fails. */
 export const RELEASES_URL =
   "https://github.com/Nishanshetty/feedlight/releases/latest";
+
+/** Questions, ideas and feedback (GitHub Discussions). */
+export const DISCUSSIONS_URL =
+  "https://github.com/Nishanshetty/feedlight/discussions";
+
+/** A new bug report, using the repository's bug template. */
+export const BUG_REPORT_URL =
+  "https://github.com/Nishanshetty/feedlight/issues/new?template=bug_report.md";
+
+export const DOCS_URL = "https://www.feedlight.app/docs/";
