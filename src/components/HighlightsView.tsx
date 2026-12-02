@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { getAllHighlights, deleteHighlight } from "../lib/db";
-import { getObsidianVaultPath } from "../lib/settings";
+import { buildNoteBody, obsidianOpenUrl } from "../lib/obsidian-note";
+import {
+  findObsidianNote,
+  onObsidianNoteWritten,
+  queueObsidianSync,
+} from "../lib/obsidian-sync";
 import type { HighlightWithArticle } from "../types/database";
 import { useReader } from "../lib/reader-context";
 
@@ -14,26 +19,21 @@ type ArticleGroup = {
 };
 
 function groupMarkdown(group: ArticleGroup): string {
-  const lines: string[] = [
-    `# ${group.title ?? "Untitled"}`,
-    group.link ?? "",
-    "",
-  ];
-  for (const h of group.highlights) {
-    lines.push(`> ${h.quote.trim().replace(/\s*\n\s*/g, " ")}`);
-    if (h.note) lines.push("", h.note);
-    lines.push("");
-  }
-  return lines.join("\n");
+  return buildNoteBody({
+    title: group.title,
+    link: group.link,
+    feedTitle: group.feedTitle,
+    author: null,
+    takeaways: [],
+    highlights: group.highlights,
+  });
 }
 
 export default function HighlightsView() {
   const [all, setAll] = useState<HighlightWithArticle[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [vaultPath, setVaultPath] = useState("");
-  const [exportStatus, setExportStatus] = useState<
-    Record<string, "ok" | "error">
-  >({});
+  // itemId → path of that article's Obsidian note, for "Open in Obsidian".
+  const [notePaths, setNotePaths] = useState<Record<string, string>>({});
   const reader = useReader();
 
   useEffect(() => {
@@ -41,9 +41,11 @@ export default function HighlightsView() {
       .then(setAll)
       .catch(console.error)
       .finally(() => setLoaded(true));
-    getObsidianVaultPath()
-      .then(setVaultPath)
-      .catch(() => {});
+    return onObsidianNoteWritten((itemId, path) =>
+      setNotePaths((prev) =>
+        prev[itemId] === path ? prev : { ...prev, [itemId]: path },
+      ),
+    );
   }, []);
 
   const groups = useMemo<ArticleGroup[]>(() => {
@@ -65,36 +67,33 @@ export default function HighlightsView() {
     return Array.from(map.values());
   }, [all]);
 
+  const groupIds = groups.map((g) => g.itemId).join(",");
+  useEffect(() => {
+    let stale = false;
+    for (const id of groupIds ? groupIds.split(",") : []) {
+      findObsidianNote(id)
+        .then((path) => {
+          if (!stale && path)
+            setNotePaths((prev) =>
+              prev[id] === path ? prev : { ...prev, [id]: path },
+            );
+        })
+        .catch(() => {});
+    }
+    return () => {
+      stale = true;
+    };
+  }, [groupIds]);
+
   async function handleDelete(id: string) {
+    const itemId = all.find((h) => h.id === id)?.item_id;
     try {
       await deleteHighlight(id);
       setAll((prev) => prev.filter((h) => h.id !== id));
+      queueObsidianSync(itemId);
     } catch (err) {
       console.error("Failed to delete highlight:", err);
     }
-  }
-
-  async function sendToObsidian(group: ArticleGroup) {
-    try {
-      await invoke<string>("export_markdown", {
-        dir: vaultPath,
-        filename: group.title ?? "Untitled",
-        content: groupMarkdown(group),
-      });
-      setExportStatus((prev) => ({ ...prev, [group.itemId]: "ok" }));
-    } catch (err) {
-      console.error("Export failed:", err);
-      setExportStatus((prev) => ({ ...prev, [group.itemId]: "error" }));
-    }
-    setTimeout(
-      () =>
-        setExportStatus((prev) => {
-          const next = { ...prev };
-          delete next[group.itemId];
-          return next;
-        }),
-      3000,
-    );
   }
 
   return (
@@ -162,22 +161,16 @@ export default function HighlightsView() {
                 >
                   Copy
                 </button>
-                {vaultPath && (
+                {notePaths[group.itemId] && (
                   <button
-                    onClick={() => sendToObsidian(group)}
-                    className={`text-ui-small font-label transition-colors ${
-                      exportStatus[group.itemId] === "ok"
-                        ? "text-primary"
-                        : exportStatus[group.itemId] === "error"
-                          ? "text-error"
-                          : "text-on-surface-variant hover:text-on-surface"
-                    }`}
+                    onClick={() =>
+                      openUrl(obsidianOpenUrl(notePaths[group.itemId])).catch(
+                        console.error,
+                      )
+                    }
+                    className="text-ui-small font-label text-on-surface-variant transition-colors hover:text-on-surface"
                   >
-                    {exportStatus[group.itemId] === "ok"
-                      ? "Sent ✓"
-                      : exportStatus[group.itemId] === "error"
-                        ? "Failed"
-                        : "Send to Obsidian"}
+                    Open in Obsidian
                   </button>
                 )}
               </div>

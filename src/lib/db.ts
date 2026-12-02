@@ -775,6 +775,53 @@ export async function unsaveItem(item: {
   }
 }
 
+/** What an Obsidian note needs about one item, or null if the item is gone. */
+export async function getItemForExport(itemId: string): Promise<{
+  id: string;
+  title: string | null;
+  link: string | null;
+  author: string | null;
+  published_at: string | null;
+  feed_title: string | null;
+  is_starred: boolean;
+} | null> {
+  const db = await getDb();
+  const rows = await db.select<
+    Array<{
+      id: string;
+      title: string | null;
+      link: string | null;
+      author: string | null;
+      published_at: string | null;
+      feed_title: string | null;
+      is_starred: number;
+    }>
+  >(
+    `SELECT fi.id, fi.title, fi.link, fi.author, fi.published_at,
+       CASE WHEN fi.feed_id = $2 THEN NULL ELSE f.title END AS feed_title,
+       COALESCE(ist.is_starred, 0) AS is_starred
+     FROM feed_items fi
+     JOIN feeds f ON f.id = fi.feed_id
+     LEFT JOIN item_states ist ON ist.item_id = fi.id
+     WHERE fi.id = $1`,
+    [itemId, SAVED_FEED_ID],
+  );
+  const r = rows[0];
+  return r ? { ...r, is_starred: r.is_starred === 1 } : null;
+}
+
+/** Ids of every saved or highlighted item: the ones kept as Obsidian notes. */
+export async function getExportableItemIds(): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.select<Array<{ id: string }>>(
+    `SELECT fi.id FROM feed_items fi
+     LEFT JOIN item_states ist ON ist.item_id = fi.id
+     WHERE ist.is_starred = 1
+        OR EXISTS (SELECT 1 FROM highlights h WHERE h.item_id = fi.id)`,
+  );
+  return rows.map((r) => r.id);
+}
+
 /** All saved items (starred feed items + external saves), most recently saved first. */
 export async function getSavedItems(): Promise<TimelineItem[]> {
   const db = await getDb();

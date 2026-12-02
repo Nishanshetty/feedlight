@@ -5,6 +5,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { Link } from "@tanstack/react-router";
 import {
+  getLastObsidianSyncError,
+  onObsidianSyncError,
+  syncAllToObsidian,
+} from "../lib/obsidian-sync";
+import {
   hasYouTubeApiKey,
   setYouTubeApiKey,
   getAiSettings,
@@ -1644,11 +1649,29 @@ export default function SettingsPage() {
   const [ytSave, setYtSave] = useState<SaveState>("idle");
   const [vaultPath, setVaultPath] = useState("");
   const [vaultSave, setVaultSave] = useState<SaveState>("idle");
+  const [syncError, setSyncError] = useState(getLastObsidianSyncError);
+  const [backfill, setBackfill] = useState<{
+    done: number;
+    total: number;
+    running: boolean;
+  } | null>(null);
 
   useEffect(() => {
     hasYouTubeApiKey().then(setYtHasKey).catch(console.error);
     getObsidianVaultPath().then(setVaultPath).catch(console.error);
+    return onObsidianSyncError(setSyncError);
   }, []);
+
+  async function syncExisting() {
+    setBackfill({ done: 0, total: 0, running: true });
+    try {
+      await syncAllToObsidian((done, total) =>
+        setBackfill({ done, total, running: true }),
+      );
+    } finally {
+      setBackfill((b) => (b ? { ...b, running: false } : b));
+    }
+  }
 
   async function persistVaultPath(next: string) {
     setVaultSave("saving");
@@ -1753,8 +1776,10 @@ export default function SettingsPage() {
                   Obsidian Vault Folder
                 </p>
                 <p className="text-xs font-body text-on-surface-variant mt-0.5">
-                  Choose a folder inside your vault. "Send to Obsidian" writes
-                  one markdown file per article with your highlights and notes.
+                  Choose a folder inside your vault. Saved and highlighted
+                  articles are kept there as notes, updated as you read.
+                  Anything you write in a note outside Feedlight's section is
+                  left alone, and notes are never deleted.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1789,6 +1814,29 @@ export default function SettingsPage() {
                   </button>
                 )}
               </div>
+              {vaultPath && (
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs font-body text-on-surface-variant">
+                    {backfill
+                      ? backfill.running
+                        ? `Writing notes… ${backfill.done}/${backfill.total}`
+                        : `Done: ${backfill.total} article${backfill.total !== 1 ? "s" : ""}`
+                      : "Add notes for articles saved or highlighted earlier."}
+                  </p>
+                  <button
+                    onClick={syncExisting}
+                    disabled={backfill?.running}
+                    className="shrink-0 px-2 py-2 text-ui-small font-label text-on-surface-variant transition-colors hover:text-on-surface disabled:opacity-40"
+                  >
+                    Sync existing articles now
+                  </button>
+                </div>
+              )}
+              {vaultPath && syncError && (
+                <p className="text-xs font-body text-error">
+                  Last sync failed: {syncError}
+                </p>
+              )}
             </div>
           </section>
 

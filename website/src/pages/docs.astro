@@ -51,7 +51,7 @@ const toc = [
   {
     group: 'Reference',
     items: [
-      { id: 'export', label: 'Obsidian export' },
+      { id: 'export', label: 'Obsidian sync' },
       { id: 'settings', label: 'Settings reference' },
       { id: 'shortcuts', label: 'Keyboard shortcuts' },
       { id: 'privacy', label: 'Privacy & data' },
@@ -335,7 +335,7 @@ npm run tauri build    # production .dmg + .app</code></pre>
         <p>
           The <strong>Highlights</strong> view in the sidebar collects every highlight, grouped by article, with its note and date.
           From there you can <strong>Copy</strong> an article's highlights as Markdown, open the source article, delete a highlight,
-          or <strong>Send to Obsidian</strong> (see <a href="#export">Obsidian export</a>).
+          or <strong>Open in Obsidian</strong> once the article has a note (see <a href="#export">Obsidian sync</a>).
         </p>
         <figure>
           <img src={`${base}/screenshots/highlights.webp`} alt="The reader selection toolbar — explain, ask, listen, highlight, note, and copy" loading="lazy" />
@@ -479,18 +479,31 @@ npm run tauri build    # production .dmg + .app</code></pre>
         </figure>
 
         <!-- ════════════════════ EXPORT ════════════════════ -->
-        <h2 id="export">Obsidian export</h2>
+        <h2 id="export">Obsidian sync</h2>
         <p>
-          If you keep notes in <a href="https://obsidian.md" target="_blank" rel="noopener noreferrer">Obsidian</a>, Feedlight can write your
-          highlights straight into your vault. Set the absolute path to a folder inside your vault in
+          If you keep notes in <a href="https://obsidian.md" target="_blank" rel="noopener noreferrer">Obsidian</a>, Feedlight can keep a
+          note for every article you care about. Choose a folder inside your vault in
           <a href="#settings">Settings → Export → Obsidian Vault Folder</a> (for example
-          <code>/Users/you/Documents/Vault/Feedlight</code>).
+          <code>/Users/you/Documents/Vault/Feedlight</code>). That's the only switch: with a folder set, sync is on.
         </p>
         <p>
-          Then, in the <strong>Highlights</strong> view, click <strong>Send to Obsidian</strong> on any article. Feedlight
-          writes one Markdown file per article — the title and source link, followed by each highlight as a blockquote with
-          its note underneath. Prefer to paste it yourself? <strong>Copy</strong> gives you the same Markdown on your
-          clipboard.
+          Every article you <strong>save</strong> or <strong>highlight</strong> gets one Markdown note, and it updates on its own
+          when you add or edit highlights, change tags, or generate key points. Each note has:
+        </p>
+        <ul>
+          <li><strong>Properties</strong> (frontmatter): title, source link, feed, author, published date and tags, so you can search and filter these notes in Obsidian.</li>
+          <li><strong>Feedlight's section</strong>, between <code>&lt;!-- feedlight:start --&gt;</code> and <code>&lt;!-- feedlight:end --&gt;</code>: the title and source, key points if you generated them, and each highlight as a blockquote with its note underneath.</li>
+        </ul>
+        <p>
+          Write whatever you like outside Feedlight's section, and add your own properties: Feedlight only rewrites its own part and
+          never deletes a note, even if you unsave the article. Two articles with the same title get <code>Title.md</code> and
+          <code>Title (2).md</code>.
+        </p>
+        <p>
+          Once an article has a note, <strong>Open in Obsidian</strong> appears in the reader's highlights panel and in the
+          <strong>Highlights</strong> view. To add notes for articles you saved or highlighted before choosing a folder, use
+          <strong>Sync existing articles now</strong> in Settings. Prefer to paste it yourself? <strong>Copy</strong> gives you
+          the highlights as Markdown on your clipboard.
         </p>
 
         <!-- ════════════════════ SETTINGS ════════════════════ -->
@@ -513,7 +526,7 @@ npm run tauri build    # production .dmg + .app</code></pre>
               <tr><td>AI</td><td>Local API URL</td><td>Where your model server listens. On the OpenAI-compatible protocol <code>/v1</code> is added when the URL has no path of its own.</td></tr>
               <tr><td>AI</td><td>API Key</td><td>Bearer token for an OpenAI-compatible server, or for Gemini. Shown only where a key applies; stored in the macOS keychain.</td></tr>
               <tr><td>AI</td><td>Model</td><td>Which model to use. <strong>Reload list</strong> reads what the server offers, <strong>Test</strong> verifies the connection.</td></tr>
-              <tr><td>Export</td><td>Obsidian Vault Folder</td><td>Destination folder for <strong>Send to Obsidian</strong>.</td></tr>
+              <tr><td>Export</td><td>Obsidian Vault Folder</td><td>Folder where saved and highlighted articles are kept as notes (see <a href="#export">Obsidian sync</a>). <strong>Sync existing articles now</strong> adds notes for older articles.</td></tr>
               <tr><td>Updates</td><td>Check for Updates Automatically</td><td>The once-a-day update check (on by default). <strong>Check now</strong> runs it on demand. See <a href="#updates">Updates</a>.</td></tr>
               <tr><td>Danger Zone</td><td>Factory Reset</td><td>Erases all feeds, articles, and settings. Your feeds are backed up first.</td></tr>
             </tbody>
@@ -585,8 +598,10 @@ npm run tauri build    # production .dmg + .app</code></pre>
         <h3>Read-aloud does nothing.</h3>
         <p>The reader shows why playback stopped. System voices need no setup. For Google voices, make sure the Text-to-Speech API is enabled on your project and the engine is set to <strong>Google</strong>. Re-paste the API key in <a href="#settings">Settings → Read Aloud</a>.</p>
 
-        <h3>Send to Obsidian fails.</h3>
-        <p>The vault folder must be an existing absolute path. Double-check the path in <a href="#settings">Settings → Export</a>.</p>
+        <h3>Notes don't appear in Obsidian.</h3>
+        <p>Only saved or highlighted articles get a note. If a sync fails, <a href="#settings">Settings → Export</a> shows the reason under the folder; usually the folder was moved or renamed, so choose it again.</p>
+        <h3>Open in Obsidian does nothing.</h3>
+        <p>The folder must be inside a vault Obsidian already knows about. Open the vault in Obsidian once, then try again.</p>
 
         <!-- ════════════════════ FEEDBACK ════════════════════ -->
         <h2 id="feedback">Feedback and help</h2>

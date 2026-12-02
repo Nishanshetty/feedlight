@@ -8,7 +8,6 @@ import ReactMarkdown from "react-markdown";
 import {
   getAiSettings,
   aiConfig,
-  getObsidianVaultPath,
   getSystemVoice,
   getTtsEngine,
   hasGoogleTtsApiKey,
@@ -37,6 +36,12 @@ import {
   listTags,
 } from "../lib/db";
 import { useReader } from "../lib/reader-context";
+import { buildNoteBody, obsidianOpenUrl } from "../lib/obsidian-note";
+import {
+  findObsidianNote,
+  onObsidianNoteWritten,
+  queueObsidianSync,
+} from "../lib/obsidian-sync";
 import { isYouTubeWatch } from "../lib/feed-card";
 import { articleParagraphs, tagSpeakableBlocks } from "../lib/tts-text";
 import {
@@ -246,10 +251,12 @@ function TagBar({ itemId }: { itemId: string }) {
     setInput("");
     if (tags.some((t) => t.name.toLowerCase() === name.toLowerCase())) return;
     const tag = await addTagToItem(itemId, name);
-    if (tag)
+    if (tag) {
       setTags((prev) =>
         prev.some((t) => t.id === tag.id) ? prev : [...prev, tag],
       );
+      queueObsidianSync(itemId);
+    }
   }
 
   async function remove(tag: Tag) {
@@ -257,6 +264,7 @@ function TagBar({ itemId }: { itemId: string }) {
     setTags((p) => p.filter((t) => t.id !== tag.id));
     try {
       await removeTagFromItem(itemId, tag.id);
+      queueObsidianSync(itemId);
     } catch {
       setTags(prev);
     } // revert on failure
@@ -1193,10 +1201,12 @@ export default function ArticlePane({
   } | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const notePopoverRef = useRef<HTMLDivElement>(null);
-  const [obsidianPath, setObsidianPath] = useState("");
-  const [obsidianStatus, setObsidianStatus] = useState<"idle" | "ok" | "error">(
-    "idle",
-  );
+  // This article's Obsidian note, once one exists. Keyed by item so a note
+  // found for a previous article is never shown for the next one.
+  const [obsidianNoteState, setObsidianNoteState] = useState<{
+    itemId: string;
+    path: string;
+  } | null>(null);
 
   // Key points
   const [takeaways, setTakeaways] = useState<string[] | null>(null);
@@ -1657,10 +1667,30 @@ export default function ArticlePane({
     getHighlightsForItem(itemId)
       .then(setHighlights)
       .catch(() => {});
-    getObsidianVaultPath()
-      .then(setObsidianPath)
-      .catch(() => {});
   }, [itemId]);
+
+  // Track this article's Obsidian note so "Open in Obsidian" can appear.
+  const noteItemId = itemId ?? savedItemId;
+  const obsidianNote =
+    noteItemId && obsidianNoteState?.itemId === noteItemId
+      ? obsidianNoteState.path
+      : null;
+  useEffect(() => {
+    if (!noteItemId) return;
+    let stale = false;
+    findObsidianNote(noteItemId)
+      .then((path) => {
+        if (!stale && path) setObsidianNoteState({ itemId: noteItemId, path });
+      })
+      .catch(() => {});
+    const unsubscribe = onObsidianNoteWritten((id, path) => {
+      if (id === noteItemId) setObsidianNoteState({ itemId: id, path });
+    });
+    return () => {
+      stale = true;
+      unsubscribe();
+    };
+  }, [noteItemId]);
 
   /**
    * Shows the key points for the open article. `open` (on load) only shows the
@@ -1712,7 +1742,9 @@ export default function ArticlePane({
       setTakeaways(points);
       setTakeawaysOpen(true);
       if (itemId) {
-        setItemTakeaways(itemId, points, config.model).catch(() => {});
+        setItemTakeaways(itemId, points, config.model)
+          .then(() => queueObsidianSync(itemId))
+          .catch(() => {});
       }
     } catch (err) {
       if (isCurrent()) setTakeawaysError(String(err));
@@ -2226,6 +2258,7 @@ export default function ArticlePane({
         suffix: anchor.suffix,
         note: null,
       });
+      queueObsidianSync(itemId);
       // Archive the extracted article on first highlight so anchors stay stable
       if (result.state === "ok") {
         setItemContent(itemId, {
@@ -2259,6 +2292,7 @@ export default function ArticlePane({
     const note = noteDraft.trim() || null;
     try {
       await updateHighlightNote(activeNote.id, note);
+      queueObsidianSync(itemId);
       setHighlights((prev) =>
         prev.map((h) => (h.id === activeNote.id ? { ...h, note } : h)),
       );
@@ -2272,6 +2306,7 @@ export default function ArticlePane({
     if (!activeNote) return;
     try {
       await deleteHighlight(activeNote.id);
+      queueObsidianSync(itemId);
       setHighlights((prev) => prev.filter((h) => h.id !== activeNote.id));
     } catch (err) {
       console.error("Failed to delete highlight:", err);
@@ -2285,36 +2320,16 @@ export default function ArticlePane({
       ?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
-  function highlightsMarkdown(): { filename: string; content: string } {
-    const articleTitle =
-      (result.state === "ok" ? result.title : title) || "Untitled";
-    const lines: string[] = [`# ${articleTitle}`, url, ""];
-    for (const h of highlights) {
-      lines.push(`> ${h.quote.trim().replace(/\s*\n\s*/g, " ")}`);
-      if (h.note) lines.push("", h.note);
-      lines.push("");
-    }
-    return { filename: articleTitle, content: lines.join("\n") };
-  }
-
   function copyHighlightsMarkdown() {
-    navigator.clipboard.writeText(highlightsMarkdown().content).catch(() => {});
-  }
-
-  async function sendHighlightsToObsidian() {
-    const { filename, content } = highlightsMarkdown();
-    try {
-      await invoke<string>("export_markdown", {
-        dir: obsidianPath,
-        filename,
-        content,
-      });
-      setObsidianStatus("ok");
-    } catch (err) {
-      console.error("Export failed:", err);
-      setObsidianStatus("error");
-    }
-    setTimeout(() => setObsidianStatus("idle"), 3000);
+    const markdown = buildNoteBody({
+      title: result.state === "ok" ? result.title : title,
+      link: url,
+      feedTitle: null,
+      author: null,
+      takeaways: [],
+      highlights,
+    });
+    navigator.clipboard.writeText(markdown).catch(() => {});
   }
 
   function openChatPanel() {
@@ -2364,6 +2379,7 @@ export default function ArticlePane({
           content: savedContent,
         });
         setSavedItemId(id); // makes the tag bar available now that it's a real item
+        queueObsidianSync(id);
       } else {
         await removeSavedArticleByUrl(url);
         setSavedItemId(null);
@@ -2893,22 +2909,16 @@ export default function ArticlePane({
                   >
                     Copy markdown
                   </button>
-                  {obsidianPath && (
+                  {obsidianNote && (
                     <button
-                      onClick={sendHighlightsToObsidian}
-                      className={`text-ui-small font-label transition-colors ${
-                        obsidianStatus === "ok"
-                          ? "text-reader-primary"
-                          : obsidianStatus === "error"
-                            ? "text-error"
-                            : "text-reader-text-muted hover:text-reader-text"
-                      }`}
+                      onClick={() =>
+                        openUrl(obsidianOpenUrl(obsidianNote)).catch(
+                          console.error,
+                        )
+                      }
+                      className="text-ui-small font-label text-reader-text-muted transition-colors hover:text-reader-text"
                     >
-                      {obsidianStatus === "ok"
-                        ? "Sent ✓"
-                        : obsidianStatus === "error"
-                          ? "Failed"
-                          : "Send to Obsidian"}
+                      Open in Obsidian
                     </button>
                   )}
                 </div>
