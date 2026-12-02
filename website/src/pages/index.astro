@@ -133,16 +133,29 @@ const compareRows = [
         <p class="mt-4 text-xs text-muted tracking-wide">Free & open source · Requires macOS 13.3+</p>
       </div>
 
-      <!-- Hero screenshot -->
+      <!-- Hero demo: a silent loop; the poster stays for people who prefer reduced motion -->
       <div class="relative mx-auto mt-20 max-w-4xl px-4">
         <div class="overflow-hidden rounded-xl border border-border shadow-2xl shadow-black/70">
-          <img
-            src={`${base}/screenshots/main.webp`}
-            alt="Feedlight RSS reader showing article timeline"
-            width="1920"
-            height="1200"
-            class="w-full"
-          />
+          <video
+            id="hero-demo"
+            src={`${base}/feedlight-demo.mp4`}
+            poster={`${base}/feedlight-demo-poster.webp`}
+            width="1440"
+            height="810"
+            autoplay
+            muted
+            loop
+            playsinline
+            aria-label="Feedlight demo: the timeline, key points, chat, highlights and the daily digest"
+            class="block w-full"
+          ></video>
+          <script is:inline>
+            if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              const v = document.getElementById('hero-demo');
+              v.removeAttribute('autoplay');
+              v.pause();
+            }
+          </script>
         </div>
         <!-- Glow under screenshot -->
         <div class="pointer-events-none absolute -bottom-10 inset-x-0 h-32 bg-gradient-to-t from-bg to-transparent"></div>
