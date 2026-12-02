@@ -57,6 +57,7 @@ import {
   findRange,
   wrapRangeWithMarks,
   unwrapHighlights,
+  previewText,
   type TextAnchor,
 } from "../lib/highlight-anchor";
 import type { Highlight, Tag } from "../types/database";
@@ -1194,10 +1195,13 @@ export default function ArticlePane({
   // Highlights
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [highlightsOpen, setHighlightsOpen] = useState(false);
+  // The note box under a highlight. `focus` is false right after creating a
+  // highlight, so the box can be ignored, and true when opening an existing one.
   const [activeNote, setActiveNote] = useState<{
     id: string;
     x: number;
     y: number;
+    focus: boolean;
   } | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const notePopoverRef = useRef<HTMLDivElement>(null);
@@ -1438,6 +1442,7 @@ export default function ArticlePane({
           window.innerWidth - 150,
         ),
         y: rect.bottom,
+        focus: true,
       });
     };
     el.addEventListener("click", handler);
@@ -2244,7 +2249,8 @@ export default function ArticlePane({
     setSelToolbar(null);
   }
 
-  async function createHighlight(anchor: TextAnchor, withNote: boolean) {
+  /** Highlights the passage, then offers an optional note under it. */
+  async function createHighlight(anchor: TextAnchor) {
     if (!itemId) return;
     const id = crypto.randomUUID();
     const pos = selToolbar ? { x: selToolbar.x, y: selToolbar.y } : null;
@@ -2278,9 +2284,9 @@ export default function ArticlePane({
         created_at: new Date().toISOString(),
       };
       setHighlights((prev) => [...prev, h]);
-      if (withNote && pos) {
+      if (pos) {
         setNoteDraft("");
-        setActiveNote({ id, x: pos.x, y: pos.y });
+        setActiveNote({ id, x: pos.x, y: pos.y, focus: false });
       }
     } catch (err) {
       console.error("Failed to save highlight:", err);
@@ -2290,6 +2296,13 @@ export default function ArticlePane({
   async function saveActiveNote() {
     if (!activeNote) return;
     const note = noteDraft.trim() || null;
+    const current =
+      highlights.find((h) => h.id === activeNote.id)?.note ?? null;
+    if (note === current) {
+      // Nothing changed (e.g. a new highlight whose note box was ignored).
+      setActiveNote(null);
+      return;
+    }
     try {
       await updateHighlightNote(activeNote.id, note);
       queueObsidianSync(itemId);
@@ -2395,6 +2408,14 @@ export default function ArticlePane({
     : undefined;
 
   const paneTitle = result.state === "ok" ? result.title : title;
+  // The article's font, also used by the highlights panel so a quote there
+  // looks like the passage it came from.
+  const readerFontClass =
+    fontFamily === "sans"
+      ? "font-reader-sans"
+      : fontFamily === "mono"
+        ? "font-reader-mono"
+        : "font-reader-serif";
   const paneDomain = (() => {
     try {
       return new URL(url).hostname.replace(/^www\./, "");
@@ -2641,7 +2662,7 @@ export default function ArticlePane({
             </div>
           ) : (
             <div
-              className={`mx-auto px-reading-margin-mobile py-stack-lg transition-all md:px-16 ${columnWidth === "narrow" ? "max-w-md" : columnWidth === "wide" ? "max-w-5xl" : "max-w-reading"} ${fontFamily === "sans" ? "font-reader-sans" : fontFamily === "mono" ? "font-reader-mono" : "font-reader-serif"} ${lineHeight === "compact" ? "leading-normal" : lineHeight === "roomy" ? "leading-loose" : "leading-relaxed"}`}
+              className={`mx-auto px-reading-margin-mobile py-stack-lg transition-all md:px-16 ${columnWidth === "narrow" ? "max-w-md" : columnWidth === "wide" ? "max-w-5xl" : "max-w-reading"} ${readerFontClass} ${lineHeight === "compact" ? "leading-normal" : lineHeight === "roomy" ? "leading-loose" : "leading-relaxed"}`}
             >
               {/* Key points */}
               {(takeawaysLoading || takeaways || takeawaysError) && (
@@ -2830,16 +2851,10 @@ export default function ArticlePane({
             {itemId && selToolbar.anchor && (
               <>
                 <button
-                  onClick={() => createHighlight(selToolbar.anchor!, false)}
+                  onClick={() => createHighlight(selToolbar.anchor!)}
                   className="rounded px-2 py-1 text-ui-small font-label font-semibold transition-colors hover:bg-reader-hover"
                 >
                   Highlight
-                </button>
-                <button
-                  onClick={() => createHighlight(selToolbar.anchor!, true)}
-                  className="rounded px-2 py-1 text-ui-small font-label font-semibold transition-colors hover:bg-reader-hover"
-                >
-                  Note
                 </button>
               </>
             )}
@@ -2856,6 +2871,7 @@ export default function ArticlePane({
         )}
         {activeNote && (
           <div
+            key={activeNote.id}
             ref={notePopoverRef}
             className="fixed z-[60] w-72 -translate-x-1/2 rounded-lg border border-reader-border bg-reader-header-bg p-3 ambient-shadow text-reader-text"
             style={{
@@ -2866,9 +2882,18 @@ export default function ArticlePane({
             <textarea
               value={noteDraft}
               onChange={(e) => setNoteDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && e.metaKey) {
+                  e.preventDefault();
+                  saveActiveNote();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setActiveNote(null);
+                }
+              }}
               rows={3}
-              autoFocus
-              placeholder="Add a note…"
+              autoFocus={activeNote.focus}
+              placeholder="Add a note (optional)…"
               className="w-full rounded border border-reader-border bg-reader-bg px-2 py-1.5 text-xs font-body text-reader-text placeholder-reader-text-muted focus:outline-none resize-none"
             />
             <div className="mt-2 flex items-center justify-between">
@@ -2897,17 +2922,18 @@ export default function ArticlePane({
         )}
         {highlightsOpen && (
           <div className="absolute right-3 top-14 z-[55] max-h-[70vh] w-80 overflow-y-auto rounded-lg border border-reader-border bg-reader-header-bg p-3 ambient-shadow text-reader-text">
-            <div className="mb-2 flex items-center justify-between">
-              <h4 className="text-ui-small font-label font-bold uppercase tracking-wider text-reader-text-muted">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <h4 className="whitespace-nowrap text-ui-small font-label font-bold uppercase tracking-wider text-reader-text-muted">
                 Highlights ({highlights.length})
               </h4>
               {highlights.length > 0 && (
                 <div className="flex items-center gap-3">
                   <button
                     onClick={copyHighlightsMarkdown}
-                    className="text-ui-small font-label text-reader-text-muted transition-colors hover:text-reader-text"
+                    title="Copy highlights as Markdown"
+                    className="whitespace-nowrap text-ui-small font-label text-reader-text-muted transition-colors hover:text-reader-text"
                   >
-                    Copy markdown
+                    Copy
                   </button>
                   {obsidianNote && (
                     <button
@@ -2916,7 +2942,7 @@ export default function ArticlePane({
                           console.error,
                         )
                       }
-                      className="text-ui-small font-label text-reader-text-muted transition-colors hover:text-reader-text"
+                      className="whitespace-nowrap text-ui-small font-label text-reader-text-muted transition-colors hover:text-reader-text"
                     >
                       Open in Obsidian
                     </button>
@@ -2936,12 +2962,16 @@ export default function ArticlePane({
                       onClick={() => scrollToHighlight(h.id)}
                       className="w-full rounded border border-reader-border p-2 text-left transition-colors hover:bg-reader-hover"
                     >
-                      <p className="text-xs font-body leading-relaxed line-clamp-3">
-                        “{h.quote.trim()}”
+                      <p
+                        className={`${readerFontClass} text-[13px] leading-[1.55]`}
+                      >
+                        “{previewText(h.quote, 110)}”
                       </p>
                       {h.note && (
-                        <p className="mt-1 text-ui-small font-body text-reader-text-muted line-clamp-2">
-                          {h.note}
+                        <p
+                          className={`${readerFontClass} mt-1.5 text-[13px] leading-[1.55] text-reader-text-muted`}
+                        >
+                          {previewText(h.note, 100)}
                         </p>
                       )}
                     </button>

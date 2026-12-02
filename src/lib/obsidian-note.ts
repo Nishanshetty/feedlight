@@ -71,7 +71,7 @@ function quoteBlock(quote: string): string {
 
 /**
  * The managed markdown: title, source line, takeaways and highlights with
- * their notes. Also used on its own by "Copy markdown".
+ * their notes. Also used on its own by the "Copy" buttons.
  */
 export function buildNoteBody(
   n: Pick<

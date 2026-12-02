@@ -173,3 +173,16 @@ export function unwrapHighlights(
     parent.normalize();
   });
 }
+
+/**
+ * A short single-line preview of a highlight's text for the reader's highlights
+ * panel. Cut in code rather than with CSS line-clamp, which inside a <button>
+ * leaves an empty gap the height of the hidden text in WebKit.
+ */
+export function previewText(text: string, max: number): string {
+  const flat = text.trim().replace(/\s+/g, " ");
+  if (flat.length <= max) return flat;
+  const cut = flat.slice(0, max);
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${(lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).replace(/[\s.,;:!?]+$/, "")}…`;
+}
