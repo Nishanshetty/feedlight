@@ -8,7 +8,6 @@ import ReactMarkdown from "react-markdown";
 import {
   getAiSettings,
   aiConfig,
-  getObsidianVaultPath,
   getSystemVoice,
   getTtsEngine,
   hasGoogleTtsApiKey,
@@ -37,6 +36,12 @@ import {
   listTags,
 } from "../lib/db";
 import { useReader } from "../lib/reader-context";
+import { buildNoteBody, obsidianOpenUrl } from "../lib/obsidian-note";
+import {
+  findObsidianNote,
+  onObsidianNoteWritten,
+  queueObsidianSync,
+} from "../lib/obsidian-sync";
 import { isYouTubeWatch } from "../lib/feed-card";
 import { articleParagraphs, tagSpeakableBlocks } from "../lib/tts-text";
 import {
@@ -52,6 +57,7 @@ import {
   findRange,
   wrapRangeWithMarks,
   unwrapHighlights,
+  previewText,
   type TextAnchor,
 } from "../lib/highlight-anchor";
 import type { Highlight, Tag } from "../types/database";
@@ -246,10 +252,12 @@ function TagBar({ itemId }: { itemId: string }) {
     setInput("");
     if (tags.some((t) => t.name.toLowerCase() === name.toLowerCase())) return;
     const tag = await addTagToItem(itemId, name);
-    if (tag)
+    if (tag) {
       setTags((prev) =>
         prev.some((t) => t.id === tag.id) ? prev : [...prev, tag],
       );
+      queueObsidianSync(itemId);
+    }
   }
 
   async function remove(tag: Tag) {
@@ -257,6 +265,7 @@ function TagBar({ itemId }: { itemId: string }) {
     setTags((p) => p.filter((t) => t.id !== tag.id));
     try {
       await removeTagFromItem(itemId, tag.id);
+      queueObsidianSync(itemId);
     } catch {
       setTags(prev);
     } // revert on failure
@@ -1186,17 +1195,22 @@ export default function ArticlePane({
   // Highlights
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [highlightsOpen, setHighlightsOpen] = useState(false);
+  // The note box under a highlight. `focus` is false right after creating a
+  // highlight, so the box can be ignored, and true when opening an existing one.
   const [activeNote, setActiveNote] = useState<{
     id: string;
     x: number;
     y: number;
+    focus: boolean;
   } | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const notePopoverRef = useRef<HTMLDivElement>(null);
-  const [obsidianPath, setObsidianPath] = useState("");
-  const [obsidianStatus, setObsidianStatus] = useState<"idle" | "ok" | "error">(
-    "idle",
-  );
+  // This article's Obsidian note, once one exists. Keyed by item so a note
+  // found for a previous article is never shown for the next one.
+  const [obsidianNoteState, setObsidianNoteState] = useState<{
+    itemId: string;
+    path: string;
+  } | null>(null);
 
   // Key points
   const [takeaways, setTakeaways] = useState<string[] | null>(null);
@@ -1428,6 +1442,7 @@ export default function ArticlePane({
           window.innerWidth - 150,
         ),
         y: rect.bottom,
+        focus: true,
       });
     };
     el.addEventListener("click", handler);
@@ -1657,10 +1672,30 @@ export default function ArticlePane({
     getHighlightsForItem(itemId)
       .then(setHighlights)
       .catch(() => {});
-    getObsidianVaultPath()
-      .then(setObsidianPath)
-      .catch(() => {});
   }, [itemId]);
+
+  // Track this article's Obsidian note so "Open in Obsidian" can appear.
+  const noteItemId = itemId ?? savedItemId;
+  const obsidianNote =
+    noteItemId && obsidianNoteState?.itemId === noteItemId
+      ? obsidianNoteState.path
+      : null;
+  useEffect(() => {
+    if (!noteItemId) return;
+    let stale = false;
+    findObsidianNote(noteItemId)
+      .then((path) => {
+        if (!stale && path) setObsidianNoteState({ itemId: noteItemId, path });
+      })
+      .catch(() => {});
+    const unsubscribe = onObsidianNoteWritten((id, path) => {
+      if (id === noteItemId) setObsidianNoteState({ itemId: id, path });
+    });
+    return () => {
+      stale = true;
+      unsubscribe();
+    };
+  }, [noteItemId]);
 
   /**
    * Shows the key points for the open article. `open` (on load) only shows the
@@ -1712,7 +1747,9 @@ export default function ArticlePane({
       setTakeaways(points);
       setTakeawaysOpen(true);
       if (itemId) {
-        setItemTakeaways(itemId, points, config.model).catch(() => {});
+        setItemTakeaways(itemId, points, config.model)
+          .then(() => queueObsidianSync(itemId))
+          .catch(() => {});
       }
     } catch (err) {
       if (isCurrent()) setTakeawaysError(String(err));
@@ -2212,7 +2249,8 @@ export default function ArticlePane({
     setSelToolbar(null);
   }
 
-  async function createHighlight(anchor: TextAnchor, withNote: boolean) {
+  /** Highlights the passage, then offers an optional note under it. */
+  async function createHighlight(anchor: TextAnchor) {
     if (!itemId) return;
     const id = crypto.randomUUID();
     const pos = selToolbar ? { x: selToolbar.x, y: selToolbar.y } : null;
@@ -2226,6 +2264,7 @@ export default function ArticlePane({
         suffix: anchor.suffix,
         note: null,
       });
+      queueObsidianSync(itemId);
       // Archive the extracted article on first highlight so anchors stay stable
       if (result.state === "ok") {
         setItemContent(itemId, {
@@ -2245,9 +2284,9 @@ export default function ArticlePane({
         created_at: new Date().toISOString(),
       };
       setHighlights((prev) => [...prev, h]);
-      if (withNote && pos) {
+      if (pos) {
         setNoteDraft("");
-        setActiveNote({ id, x: pos.x, y: pos.y });
+        setActiveNote({ id, x: pos.x, y: pos.y, focus: false });
       }
     } catch (err) {
       console.error("Failed to save highlight:", err);
@@ -2257,8 +2296,16 @@ export default function ArticlePane({
   async function saveActiveNote() {
     if (!activeNote) return;
     const note = noteDraft.trim() || null;
+    const current =
+      highlights.find((h) => h.id === activeNote.id)?.note ?? null;
+    if (note === current) {
+      // Nothing changed (e.g. a new highlight whose note box was ignored).
+      setActiveNote(null);
+      return;
+    }
     try {
       await updateHighlightNote(activeNote.id, note);
+      queueObsidianSync(itemId);
       setHighlights((prev) =>
         prev.map((h) => (h.id === activeNote.id ? { ...h, note } : h)),
       );
@@ -2272,6 +2319,7 @@ export default function ArticlePane({
     if (!activeNote) return;
     try {
       await deleteHighlight(activeNote.id);
+      queueObsidianSync(itemId);
       setHighlights((prev) => prev.filter((h) => h.id !== activeNote.id));
     } catch (err) {
       console.error("Failed to delete highlight:", err);
@@ -2285,36 +2333,16 @@ export default function ArticlePane({
       ?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
-  function highlightsMarkdown(): { filename: string; content: string } {
-    const articleTitle =
-      (result.state === "ok" ? result.title : title) || "Untitled";
-    const lines: string[] = [`# ${articleTitle}`, url, ""];
-    for (const h of highlights) {
-      lines.push(`> ${h.quote.trim().replace(/\s*\n\s*/g, " ")}`);
-      if (h.note) lines.push("", h.note);
-      lines.push("");
-    }
-    return { filename: articleTitle, content: lines.join("\n") };
-  }
-
   function copyHighlightsMarkdown() {
-    navigator.clipboard.writeText(highlightsMarkdown().content).catch(() => {});
-  }
-
-  async function sendHighlightsToObsidian() {
-    const { filename, content } = highlightsMarkdown();
-    try {
-      await invoke<string>("export_markdown", {
-        dir: obsidianPath,
-        filename,
-        content,
-      });
-      setObsidianStatus("ok");
-    } catch (err) {
-      console.error("Export failed:", err);
-      setObsidianStatus("error");
-    }
-    setTimeout(() => setObsidianStatus("idle"), 3000);
+    const markdown = buildNoteBody({
+      title: result.state === "ok" ? result.title : title,
+      link: url,
+      feedTitle: null,
+      author: null,
+      takeaways: [],
+      highlights,
+    });
+    navigator.clipboard.writeText(markdown).catch(() => {});
   }
 
   function openChatPanel() {
@@ -2364,6 +2392,7 @@ export default function ArticlePane({
           content: savedContent,
         });
         setSavedItemId(id); // makes the tag bar available now that it's a real item
+        queueObsidianSync(id);
       } else {
         await removeSavedArticleByUrl(url);
         setSavedItemId(null);
@@ -2379,6 +2408,14 @@ export default function ArticlePane({
     : undefined;
 
   const paneTitle = result.state === "ok" ? result.title : title;
+  // The article's font, also used by the highlights panel so a quote there
+  // looks like the passage it came from.
+  const readerFontClass =
+    fontFamily === "sans"
+      ? "font-reader-sans"
+      : fontFamily === "mono"
+        ? "font-reader-mono"
+        : "font-reader-serif";
   const paneDomain = (() => {
     try {
       return new URL(url).hostname.replace(/^www\./, "");
@@ -2625,7 +2662,7 @@ export default function ArticlePane({
             </div>
           ) : (
             <div
-              className={`mx-auto px-reading-margin-mobile py-stack-lg transition-all md:px-16 ${columnWidth === "narrow" ? "max-w-md" : columnWidth === "wide" ? "max-w-5xl" : "max-w-reading"} ${fontFamily === "sans" ? "font-reader-sans" : fontFamily === "mono" ? "font-reader-mono" : "font-reader-serif"} ${lineHeight === "compact" ? "leading-normal" : lineHeight === "roomy" ? "leading-loose" : "leading-relaxed"}`}
+              className={`mx-auto px-reading-margin-mobile py-stack-lg transition-all md:px-16 ${columnWidth === "narrow" ? "max-w-md" : columnWidth === "wide" ? "max-w-5xl" : "max-w-reading"} ${readerFontClass} ${lineHeight === "compact" ? "leading-normal" : lineHeight === "roomy" ? "leading-loose" : "leading-relaxed"}`}
             >
               {/* Key points */}
               {(takeawaysLoading || takeaways || takeawaysError) && (
@@ -2814,16 +2851,10 @@ export default function ArticlePane({
             {itemId && selToolbar.anchor && (
               <>
                 <button
-                  onClick={() => createHighlight(selToolbar.anchor!, false)}
+                  onClick={() => createHighlight(selToolbar.anchor!)}
                   className="rounded px-2 py-1 text-ui-small font-label font-semibold transition-colors hover:bg-reader-hover"
                 >
                   Highlight
-                </button>
-                <button
-                  onClick={() => createHighlight(selToolbar.anchor!, true)}
-                  className="rounded px-2 py-1 text-ui-small font-label font-semibold transition-colors hover:bg-reader-hover"
-                >
-                  Note
                 </button>
               </>
             )}
@@ -2840,6 +2871,7 @@ export default function ArticlePane({
         )}
         {activeNote && (
           <div
+            key={activeNote.id}
             ref={notePopoverRef}
             className="fixed z-[60] w-72 -translate-x-1/2 rounded-lg border border-reader-border bg-reader-header-bg p-3 ambient-shadow text-reader-text"
             style={{
@@ -2850,9 +2882,18 @@ export default function ArticlePane({
             <textarea
               value={noteDraft}
               onChange={(e) => setNoteDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && e.metaKey) {
+                  e.preventDefault();
+                  saveActiveNote();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setActiveNote(null);
+                }
+              }}
               rows={3}
-              autoFocus
-              placeholder="Add a note…"
+              autoFocus={activeNote.focus}
+              placeholder="Add a note (optional)…"
               className="w-full rounded border border-reader-border bg-reader-bg px-2 py-1.5 text-xs font-body text-reader-text placeholder-reader-text-muted focus:outline-none resize-none"
             />
             <div className="mt-2 flex items-center justify-between">
@@ -2881,34 +2922,29 @@ export default function ArticlePane({
         )}
         {highlightsOpen && (
           <div className="absolute right-3 top-14 z-[55] max-h-[70vh] w-80 overflow-y-auto rounded-lg border border-reader-border bg-reader-header-bg p-3 ambient-shadow text-reader-text">
-            <div className="mb-2 flex items-center justify-between">
-              <h4 className="text-ui-small font-label font-bold uppercase tracking-wider text-reader-text-muted">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <h4 className="whitespace-nowrap text-ui-small font-label font-bold uppercase tracking-wider text-reader-text-muted">
                 Highlights ({highlights.length})
               </h4>
               {highlights.length > 0 && (
                 <div className="flex items-center gap-3">
                   <button
                     onClick={copyHighlightsMarkdown}
-                    className="text-ui-small font-label text-reader-text-muted transition-colors hover:text-reader-text"
+                    title="Copy highlights as Markdown"
+                    className="whitespace-nowrap text-ui-small font-label text-reader-text-muted transition-colors hover:text-reader-text"
                   >
-                    Copy markdown
+                    Copy
                   </button>
-                  {obsidianPath && (
+                  {obsidianNote && (
                     <button
-                      onClick={sendHighlightsToObsidian}
-                      className={`text-ui-small font-label transition-colors ${
-                        obsidianStatus === "ok"
-                          ? "text-reader-primary"
-                          : obsidianStatus === "error"
-                            ? "text-error"
-                            : "text-reader-text-muted hover:text-reader-text"
-                      }`}
+                      onClick={() =>
+                        openUrl(obsidianOpenUrl(obsidianNote)).catch(
+                          console.error,
+                        )
+                      }
+                      className="whitespace-nowrap text-ui-small font-label text-reader-text-muted transition-colors hover:text-reader-text"
                     >
-                      {obsidianStatus === "ok"
-                        ? "Sent ✓"
-                        : obsidianStatus === "error"
-                          ? "Failed"
-                          : "Send to Obsidian"}
+                      Open in Obsidian
                     </button>
                   )}
                 </div>
@@ -2926,12 +2962,16 @@ export default function ArticlePane({
                       onClick={() => scrollToHighlight(h.id)}
                       className="w-full rounded border border-reader-border p-2 text-left transition-colors hover:bg-reader-hover"
                     >
-                      <p className="text-xs font-body leading-relaxed line-clamp-3">
-                        “{h.quote.trim()}”
+                      <p
+                        className={`${readerFontClass} text-[13px] leading-[1.55]`}
+                      >
+                        “{previewText(h.quote, 110)}”
                       </p>
                       {h.note && (
-                        <p className="mt-1 text-ui-small font-body text-reader-text-muted line-clamp-2">
-                          {h.note}
+                        <p
+                          className={`${readerFontClass} mt-1.5 text-[13px] leading-[1.55] text-reader-text-muted`}
+                        >
+                          {previewText(h.note, 100)}
                         </p>
                       )}
                     </button>

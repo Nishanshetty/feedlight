@@ -170,7 +170,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | `tts` | `synthesize_speech`, `list_tts_voices` | Google Cloud TTS (REST, user API key) |
 | `ai` | `list_local_models`, `check_gemini`, `chat_article`, `suggest_questions`, `key_takeaways`, `generate_digest`, `generate_discover_queries` | Prompts in `ai/mod.rs`; transport per backend (`ai/ollama.rs`, `ai/openai.rs`, `ai/gemini.rs`) behind `ai/provider.rs`. `provider::context_tokens` looks up the model's context window once per launch (Ollama `/api/show`, llama.cpp `n_ctx`); every Ollama request sends it as `num_ctx` |
 | `video` | `open_video_window` | Open a YouTube watch page top-level in its own window |
-| `export` | `export_markdown` | Write highlights markdown (e.g. to an Obsidian vault) |
+| `export` | `sync_note`, `find_note` | Create/update one Obsidian note per article. Rewrites only Feedlight's frontmatter keys and the text between `<!-- feedlight:start/end -->`; finds notes again by `feedlight_id`; never deletes |
 
 ### Other Rust modules
 
@@ -197,6 +197,8 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | [theme.ts](../src/lib/theme.ts) | App light/dark/system theme |
 | [date-range.ts](../src/lib/date-range.ts) | Timeline date-range filters |
 | [highlight-anchor.ts](../src/lib/highlight-anchor.ts) | Text-quote anchoring/re-anchoring for highlights |
+| [obsidian-note.ts](../src/lib/obsidian-note.ts) | Builds a note's frontmatter and managed markdown (also used by the "Copy" buttons) |
+| [obsidian-sync.ts](../src/lib/obsidian-sync.ts) | Automatic Obsidian sync: on when a vault folder is set; covers saved or highlighted items; `queueObsidianSync` debounces per item |
 | [hooks/use-feed-refresh.ts](../src/lib/hooks/use-feed-refresh.ts) | Subscribes to `feedlight://feeds-refreshed` |
 | [hooks/use-keyboard-shortcuts.ts](../src/lib/hooks/use-keyboard-shortcuts.ts) | Global keyboard shortcuts |
 
@@ -233,7 +235,8 @@ plus [SavedView](../src/components/SavedView.tsx), [HighlightsView](../src/compo
 | Resume reading | `ArticlePane` scroll → `item_states.read_progress` | — |
 | Text-to-speech | `ArticlePane` (system) | `tts::synthesize_speech`, `list_tts_voices` (google) |
 | AI key points / chat / discover | `ArticlePane`, `DiscoverView`, `DigestView` | `ai::*` |
-| Highlights | `ArticlePane`, `HighlightsView`, `highlight-anchor` | `export::export_markdown` (→ Obsidian) |
+| Highlights | `ArticlePane`, `HighlightsView`, `highlight-anchor` | — |
+| Obsidian sync | `obsidian-sync`, `obsidian-note`; triggers in `ArticlePane`, `HighlightsView`, `TimelineList`; backfill in `SettingsPage` | `export::sync_note`, `export::find_note` |
 | Saved (feed items + external) | `SavedView`, `ArticlePane`, `db` (`__saved__` feed) | — |
 | YouTube playback | `ArticlePane` | `video::open_video_window` |
 | OPML | `OpmlControls`, `opml.ts` | — |

@@ -12,6 +12,7 @@ import type { DateRange } from "../lib/date-range";
 import { useKeyboardShortcuts } from "../lib/hooks/use-keyboard-shortcuts";
 import FeedItemCard from "./FeedItemCard";
 import { useReader } from "../lib/reader-context";
+import { queueObsidianSync } from "../lib/obsidian-sync";
 
 const FIRST_PAGE_CURSOR = "2099-12-31T23:59:59.999Z";
 
@@ -209,7 +210,9 @@ export default function TimelineList({
     setSelectedIndex(index);
     const next = !starredIds.has(id);
     setStarredIds((prev) => setToggle(prev, id));
-    upsertItemState(id, { is_starred: next }).catch(console.error);
+    upsertItemState(id, { is_starred: next })
+      .then(() => queueObsidianSync(id))
+      .catch(console.error);
   }
 
   function handleLoadMore() {
@@ -297,7 +300,9 @@ export default function TimelineList({
       if (!item) return;
       const next = !starredIds.has(item.id);
       setStarredIds((prev) => setToggle(prev, item.id));
-      upsertItemState(item.id, { is_starred: next }).catch(console.error);
+      upsertItemState(item.id, { is_starred: next })
+        .then(() => queueObsidianSync(item.id))
+        .catch(console.error);
     },
     "Shift+A": handleMarkAllRead,
     "/": () => searchRef.current?.focus(),

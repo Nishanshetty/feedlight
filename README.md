@@ -14,7 +14,7 @@
 
 - **Private by design.** No account, no tracking, no cloud. Your feeds, articles and highlights stay in a database on your Mac.
 - **AI that runs on your Mac.** Key points, article chat and Explain, powered by [Ollama](https://ollama.com) or any OpenAI-compatible local server. Prefer the cloud? Use Gemini with your own key.
-- **Made for reading.** A calm reader, highlights and notes you can send to Obsidian, and read aloud with your Mac's built-in voices.
+- **Made for reading.** A calm reader, highlights and notes that sync to your Obsidian vault, and read aloud with your Mac's built-in voices.
 
 ---
 
@@ -42,7 +42,8 @@ Feedlight is signed and notarized by Apple, and runs on **macOS 13.3 Ventura or 
 - **Reader:** a distraction-free reading pane powered by Mozilla Readability (the engine behind Firefox Reader View), with three fonts, adjustable size, width and line spacing, and light or dark to match your Mac.
 - **Resume reading:** Feedlight remembers how far you got and picks up where you left off.
 - **Read any URL or PDF:** press `⌘L` to open any article link or a local PDF in the reader.
-- **Highlights and notes:** select text to highlight it or add a note; copy them as Markdown or send them to your Obsidian vault.
+- **Highlights and notes:** select text to highlight it or add a note; copy them as Markdown.
+- **Obsidian sync:** choose a vault folder and every saved or highlighted article becomes a note there (frontmatter, key points, highlights) that stays up to date. Your own writing in the note is never touched.
 
 **AI** (optional, off by default)
 - **Key points:** click ✦ for the article's main points, as many as it needs. They're saved, so reopening the article shows them again.

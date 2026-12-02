@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  previewText,
   anchorFromRange,
   findRange,
   unwrapHighlights,
@@ -211,5 +212,22 @@ describe("unwrapHighlights", () => {
     unwrapHighlights(el);
     expect(el.querySelectorAll("mark")).toHaveLength(0);
     expect(textOf(el)).toBe("one two three");
+  });
+});
+
+describe("previewText", () => {
+  it("leaves short text alone apart from whitespace", () => {
+    expect(previewText("  a\n  short   quote ", 50)).toBe("a short quote");
+  });
+
+  it("cuts long text at a word boundary and adds an ellipsis", () => {
+    const text = "FPGAs were hard to use, as there was a lack of talent.";
+    expect(previewText(text, 30)).toBe("FPGAs were hard to use, as…");
+  });
+
+  it("cuts mid-word when there is no space late enough", () => {
+    expect(previewText("Supercalifragilistic expialidocious", 10)).toBe(
+      "Supercalif…",
+    );
   });
 });
