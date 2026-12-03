@@ -22,6 +22,8 @@ import {
   setLocalAiApiKey,
   getRefreshIntervalSecs,
   setRefreshIntervalSecs,
+  getRefreshDailyAt,
+  setRefreshDailyAt,
   getObsidianVaultPath,
   setObsidianVaultPath,
   hasGoogleTtsApiKey,
@@ -143,16 +145,23 @@ const SYNC_PRESETS: { label: string; secs: number }[] = [
   { label: "Every 6 hours", secs: 21600 },
 ];
 
+const DEFAULT_DAILY_AT = "07:00";
+const DAY_SECS = 86_400;
+
 function FeedSyncingSection() {
-  const [secs, setSecs] = useState(900);
+  const [secs, setSecs] = useState(3600);
+  const [dailyAt, setDailyAt] = useState<string | null>(null);
   const [isCustom, setIsCustom] = useState(false);
   const [customMins, setCustomMins] = useState("30");
 
   useEffect(() => {
-    getRefreshIntervalSecs()
-      .then((s) => {
+    Promise.all([getRefreshIntervalSecs(), getRefreshDailyAt()])
+      .then(([s, at]) => {
         setSecs(s);
-        if (!SYNC_PRESETS.some((p) => p.secs === s)) {
+        // Daily only applies while auto-refresh is on.
+        if (at !== null && s > 0) {
+          setDailyAt(at);
+        } else if (!SYNC_PRESETS.some((p) => p.secs === s)) {
           setIsCustom(true);
           setCustomMins(String(Math.max(1, Math.round(s / 60))));
         }
@@ -162,11 +171,26 @@ function FeedSyncingSection() {
 
   function save(next: number) {
     setSecs(next);
-    setRefreshIntervalSecs(next).catch(console.error);
+    setDailyAt(null);
+    setRefreshDailyAt(null)
+      .then(() => setRefreshIntervalSecs(next))
+      .catch(console.error);
+  }
+
+  function saveDaily(at: string) {
+    setDailyAt(at);
+    setIsCustom(false);
+    setSecs(DAY_SECS);
+    // The interval is a fallback for builds that don't know `refresh_daily_at`.
+    setRefreshDailyAt(at)
+      .then(() => setRefreshIntervalSecs(DAY_SECS))
+      .catch(console.error);
   }
 
   function onSelect(value: string) {
-    if (value === "custom") {
+    if (value === "daily") {
+      saveDaily(dailyAt ?? DEFAULT_DAILY_AT);
+    } else if (value === "custom") {
       const mins = secs > 0 ? Math.max(1, Math.round(secs / 60)) : 30;
       setIsCustom(true);
       setCustomMins(String(mins));
@@ -191,17 +215,20 @@ function FeedSyncingSection() {
       <div className="border border-outline-variant p-5 space-y-3">
         <div>
           <p className="text-sm font-headline font-semibold text-on-surface">
-            Auto-refresh interval
+            Auto-refresh
           </p>
           <p className="text-xs font-body text-on-surface-variant mt-0.5">
-            How often Feedlight checks your feeds for new articles in the
-            background. "Manual only" turns off auto-refresh — you can still
+            How often Feedlight checks your feeds for new articles. It also
+            checks when it opens, and catches up after your Mac wakes if a check
+            was missed. "Manual only" turns all of this off — you can still
             refresh anytime with the toolbar button. Changes take effect within
             a minute.
           </p>
         </div>
         <select
-          value={isCustom ? "custom" : String(secs)}
+          value={
+            dailyAt !== null ? "daily" : isCustom ? "custom" : String(secs)
+          }
           onChange={(e) => onSelect(e.target.value)}
           className="w-full ghost-border bg-surface-container-low px-3 py-2 text-xs font-body text-on-surface focus:outline-none focus:ring-1 focus:ring-primary"
         >
@@ -210,8 +237,24 @@ function FeedSyncingSection() {
               {p.label}
             </option>
           ))}
+          <option value="daily">Once a day…</option>
           <option value="custom">Custom…</option>
         </select>
+        {dailyAt !== null && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-body text-on-surface-variant">
+              at
+            </span>
+            <input
+              type="time"
+              value={dailyAt}
+              onChange={(e) => {
+                if (e.target.value) saveDaily(e.target.value);
+              }}
+              className="ghost-border bg-surface-container-low px-3 py-2 text-xs font-body text-on-surface focus:outline-none focus:ring-1 focus:ring-primary"
+            />
+          </div>
+        )}
         {isCustom && (
           <div className="flex items-center gap-2">
             <input

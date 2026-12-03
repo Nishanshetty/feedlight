@@ -72,10 +72,14 @@ and the background crawler pushes a Tauri **event** back to the frontend.
   accessed directly from the frontend through `tauri-plugin-sql` in
   [src/lib/db.ts](../src/lib/db.ts) — the crawler is the only place Rust writes the DB.
 - **Background crawler:** a Rust `tokio` task ([src-tauri/src/crawler.rs](../src-tauri/src/crawler.rs))
-  refreshes subscribed feeds every 15 minutes, writes new `feed_items`, prunes old
-  ones, and emits `feedlight://feeds-refreshed`.
+  refreshes subscribed feeds on the user's schedule (every hour by default, or once
+  a day at a set time), at launch, and after a missed check when the Mac wakes;
+  writes new `feed_items`, prunes old ones, and emits `feedlight://feeds-refreshed`.
 - **Rust → Frontend:** [src/lib/hooks/use-feed-refresh.ts](../src/lib/hooks/use-feed-refresh.ts)
-  listens for that event and refreshes the timeline/sidebar.
+  listens for that event and refreshes the timeline/sidebar. The crawler also emits
+  `feedlight://refresh-status` (`{ running }`) when any refresh starts and ends;
+  [use-refresh-status.ts](../src/lib/hooks/use-refresh-status.ts) follows it (seeded
+  by the `is_refreshing` command) to show "Syncing…".
 
 ---
 
@@ -91,7 +95,9 @@ are in [src/types/database.ts](../src/types/database.ts); all queries are in
 
 **`feeds`** — one row per feed source.
 `id` (PK), `url` (UNIQUE), `title`, `site_url`, `last_fetched_at`, `etag`,
-`fetch_interval` (default 900s), `created_at`.
+`last_modified` (cache validators for conditional GETs), `last_error` /
+`error_count` (latest refresh failure; cleared on success), `fetch_interval`
+(default 900s, unused by the crawler), `created_at`.
 
 **`subscriptions`** — which feeds the user follows, and their folder. Single-user.
 `id` (PK), `feed_id` (UNIQUE → feeds, cascade), `folder` (nullable), `created_at`.
@@ -129,6 +135,7 @@ model change invalidates the cache (the client regenerates).
 | 4 | `004_highlights.sql` | `highlights`, `item_content` |
 | 5 | `005_takeaways.sql` | `item_takeaways` |
 | 6 | `006_tags.sql` | `tags`, `item_tags`, `feed_default_tags` |
+| 7 | `007_feed_fetch_state.sql` | `feeds.last_modified`, `feeds.last_error`, `feeds.error_count` |
 
 Migrations are registered in `src-tauri/src/migrations.rs`. Its tests check that
 versions are unique and increasing, that every `.sql` file is registered, and that
@@ -139,7 +146,7 @@ instead.
 > **Gotcha:** running the app applies registered migrations to the dev DB
 > immediately. Reverting a migration file does **not** un-apply it, and the next
 > migration that reuses a version number is silently skipped. When reverting, check
-> `_sqlx_migrations` or burn the version number. Next free version is **7**.
+> `_sqlx_migrations` or burn the version number. Next free version is **8**.
 
 ### Conventions
 
@@ -174,10 +181,21 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 
 ### Other Rust modules
 
-- [crawler.rs](../src-tauri/src/crawler.rs) — `run_crawler` (15-min background loop)
-  and `refresh_feeds_now` (manual refresh command). Fetches, upserts `feed_items`,
-  prunes (keeps newest N / drops > max age, but never starred or highlighted), emits
-  `feedlight://feeds-refreshed`.
+- [crawler.rs](../src-tauri/src/crawler.rs) — `run_crawler` (background loop) and
+  `refresh_feeds_now` (manual refresh command).
+  - **Schedule:** settings `refresh_interval_secs` (`0` = manual only, default 3600)
+    and optional `refresh_daily_at` (`"HH:MM"`, local time). The loop checks every
+    minute against the wall clock (`is_refresh_due`), so it catches up after sleep;
+    it also refreshes at launch unless the last refresh was under 5 minutes ago.
+    It waits for schema version 7, since the frontend applies migrations.
+  - **Fetching:** up to 6 feeds at once, with `If-None-Match` / `If-Modified-Since`
+    (a 304 only updates `last_fetched_at`). Failures go to `feeds.last_error`.
+  - **Storing:** one transaction per feed; only the items pruning would keep are
+    inserted (`items_to_keep`), then prunes (keeps newest N / drops > max age, but
+    never starred or highlighted).
+  - A `RefreshState` lock keeps refreshes from overlapping. Emits
+    `feedlight://refresh-status` at start and end, and `feedlight://feeds-refreshed`
+    with the result; `is_refreshing` reports whether one is running.
 - [macos.rs](../src-tauri/src/macos.rs) — macOS-only hardening for the wake-from-sleep
   AppKit crash: logs uncaught `NSException`s (name + reason) to
   `app_data_dir/crash.log` and hardens window handling.
@@ -200,6 +218,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | [obsidian-note.ts](../src/lib/obsidian-note.ts) | Builds a note's frontmatter and managed markdown (also used by the "Copy" buttons) |
 | [obsidian-sync.ts](../src/lib/obsidian-sync.ts) | Automatic Obsidian sync: on when a vault folder is set; covers saved or highlighted items; `queueObsidianSync` debounces per item |
 | [hooks/use-feed-refresh.ts](../src/lib/hooks/use-feed-refresh.ts) | Subscribes to `feedlight://feeds-refreshed` |
+| [hooks/use-refresh-status.ts](../src/lib/hooks/use-refresh-status.ts) | Whether a refresh is running (`is_refreshing` + `feedlight://refresh-status`) |
 | [hooks/use-keyboard-shortcuts.ts](../src/lib/hooks/use-keyboard-shortcuts.ts) | Global keyboard shortcuts |
 
 ### Pages & routing

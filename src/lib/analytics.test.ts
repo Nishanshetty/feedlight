@@ -21,6 +21,8 @@ function feed(overrides: Partial<FeedAnalytics> = {}): FeedAnalytics {
     starred_items: 0,
     last_fetched_at: isoDaysAgo(0),
     fetch_interval: 900,
+    last_error: null,
+    error_count: 0,
     oldest_item_date: null,
     newest_item_date: null,
     ...overrides,
@@ -142,38 +144,34 @@ describe("classifyFeeds — classification buckets", () => {
     expect(result.deadFeeds.map((f) => f.feedId)).toEqual(["never"]);
   });
 
-  it("flags a feed as dead when its last fetch is far past three fetch intervals", () => {
+  it("flags a feed as failing when its last refresh failed", () => {
     const result = classifyFeeds([
       feed({
         feed_id: "broken",
         last_fetched_at: isoDaysAgo(3),
-        fetch_interval: 900,
+        last_error: "HTTP 404 Not Found",
+        error_count: 4,
       }),
     ]);
     expect(result.deadFeeds.map((f) => f.feedId)).toEqual(["broken"]);
+    expect(result.deadFeeds[0].isFailing).toBe(true);
+    expect(result.deadFeeds[0].lastError).toBe("HTTP 404 Not Found");
   });
 
-  it("scales the dead threshold to a long fetch interval", () => {
-    // 12h interval: the threshold is 3 x 12h = 36h, not the 24h floor.
-    // 30h old is still alive; 40h old is dead. A dropped `* 1000` or a wrong
-    // multiplier would flip one of these two.
-    const alive = classifyFeeds([
+  it("does not flag a healthy feed just because it was fetched days ago", () => {
+    // Daily schedule, manual-only refresh, or a Mac that was off for a weekend:
+    // the last successful fetch can be days old without anything being wrong.
+    const result = classifyFeeds([
       feed({
-        feed_id: "slow",
-        last_fetched_at: isoDaysAgo(30 / 24),
-        fetch_interval: 43_200,
+        feed_id: "weekend",
+        total_items: 3,
+        newest_item_date: isoDaysAgo(3),
+        oldest_item_date: isoDaysAgo(5),
+        last_fetched_at: isoDaysAgo(3),
+        error_count: 0,
       }),
     ]);
-    expect(alive.deadFeeds.map((f) => f.feedId)).toEqual([]);
-
-    const dead = classifyFeeds([
-      feed({
-        feed_id: "slow",
-        last_fetched_at: isoDaysAgo(40 / 24),
-        fetch_interval: 43_200,
-      }),
-    ]);
-    expect(dead.deadFeeds.map((f) => f.feedId)).toEqual(["slow"]);
+    expect(result.deadFeeds).toHaveLength(0);
   });
 
   it("does not flag a recently fetched feed as dead", () => {

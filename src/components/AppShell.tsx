@@ -6,6 +6,7 @@ import ArticlePane from "./ArticlePane";
 import UpdateBanner from "./UpdateBanner";
 import { useKeyboardShortcuts } from "../lib/hooks/use-keyboard-shortcuts";
 import { useFeedRefresh } from "../lib/hooks/use-feed-refresh";
+import { useRefreshStatus } from "../lib/hooks/use-refresh-status";
 import { getLastSyncedAt } from "../lib/db";
 import { ReaderProvider, useReader } from "../lib/reader-context";
 
@@ -125,6 +126,10 @@ function AppShellInner({ sidebar, main, onRefreshComplete }: Props) {
     }, []),
   );
   const syncedLabel = formatSynced(lastSyncedAt, now);
+  // Background and launch refreshes, plus this button's own (which also
+  // reports through the crawler, but only once it holds the refresh lock).
+  const crawlerRefreshing = useRefreshStatus();
+  const syncing = isRefreshing || crawlerRefreshing;
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -166,7 +171,7 @@ function AppShellInner({ sidebar, main, onRefreshComplete }: Props) {
   }
 
   async function handleRefresh() {
-    if (isRefreshing) return;
+    if (syncing) return;
     setIsRefreshing(true);
     try {
       const result = await invoke<{ new_items: number; feeds_checked: number }>(
@@ -223,27 +228,36 @@ function AppShellInner({ sidebar, main, onRefreshComplete }: Props) {
 
         <div className="flex-1" />
 
-        {syncedLabel && (
+        {syncing ? (
           <span
-            title={
-              lastSyncedAt
-                ? `Last synced ${new Date(lastSyncedAt).toLocaleString()}`
-                : undefined
-            }
+            role="status"
             className="mr-2 hidden sm:inline font-label text-ui-small text-outline"
           >
-            Synced {syncedLabel}
+            Syncing…
           </span>
+        ) : (
+          syncedLabel && (
+            <span
+              title={
+                lastSyncedAt
+                  ? `Last synced ${new Date(lastSyncedAt).toLocaleString()}`
+                  : undefined
+              }
+              className="mr-2 hidden sm:inline font-label text-ui-small text-outline"
+            >
+              Synced {syncedLabel}
+            </span>
+          )
         )}
 
         <button
           onClick={handleRefresh}
-          disabled={isRefreshing}
-          aria-label="Refresh feeds"
+          disabled={syncing}
+          aria-label={syncing ? "Syncing feeds" : "Refresh feeds"}
           className="rounded p-1.5 text-outline transition-colors hover:text-primary disabled:opacity-30"
         >
           <svg
-            className={`h-5 w-5 ${isRefreshing ? "animate-spin" : ""}`}
+            className={`h-5 w-5 ${syncing ? "animate-spin" : ""}`}
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"

@@ -36,6 +36,9 @@ export async function getSubscribedFeeds(): Promise<SubscribedFeed[]> {
       site_url: string | null;
       last_fetched_at: string | null;
       etag: string | null;
+      last_modified: string | null;
+      last_error: string | null;
+      error_count: number;
       fetch_interval: number;
       created_at: string;
       folder: string | null;
@@ -653,6 +656,8 @@ export async function getFeedAnalytics(): Promise<FeedAnalytics[]> {
        SUM(CASE WHEN ist.is_starred = 1 THEN 1 ELSE 0 END) AS starred_items,
        f.last_fetched_at,
        f.fetch_interval,
+       f.last_error,
+       f.error_count,
        MIN(fi.published_at)                                AS oldest_item_date,
        MAX(fi.published_at)                                AS newest_item_date
      FROM subscriptions s
@@ -660,7 +665,7 @@ export async function getFeedAnalytics(): Promise<FeedAnalytics[]> {
      LEFT JOIN feed_items fi  ON fi.feed_id  = f.id
      LEFT JOIN item_states ist ON ist.item_id = fi.id
      GROUP BY f.id, f.title, f.url, f.site_url, s.folder,
-              f.last_fetched_at, f.fetch_interval
+              f.last_fetched_at, f.fetch_interval, f.last_error, f.error_count
      ORDER BY f.title COLLATE NOCASE`,
   );
 }

@@ -49,6 +49,7 @@ export default function HomePage() {
 
   // Re-render timeline + sidebar whenever the background crawler finishes
   const handleBackgroundRefresh = useCallback(() => {
+    setFeedsRefreshKey((k) => k + 1); // picks up per-feed refresh errors
     setSidebarRefreshKey((k) => k + 1);
     setTimelineRefreshKey((k) => k + 1);
   }, []);

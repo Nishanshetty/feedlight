@@ -140,17 +140,41 @@ export async function setElevenLabsModel(model: string): Promise<void> {
 
 /**
  * Background auto-refresh interval, in seconds. `0` means manual only
- * (auto-refresh disabled). Defaults to 900 (15 min). Read by the Rust crawler.
+ * (auto-refresh disabled). Defaults to 3600 (1 hour). Read by the Rust crawler,
+ * which also refreshes at launch unless set to manual only.
  */
 export async function getRefreshIntervalSecs(): Promise<number> {
   const store = await getStore();
   const v = await store.get<number>("refresh_interval_secs");
-  return typeof v === "number" && v >= 0 ? v : 900;
+  return typeof v === "number" && v >= 0 ? v : 3600;
 }
 
 export async function setRefreshIntervalSecs(secs: number): Promise<void> {
   const store = await getStore();
   await store.set("refresh_interval_secs", secs);
+  await store.save();
+}
+
+const DAILY_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Local time ("HH:MM") for refreshing once a day, or `null` when refreshing on
+ * an interval. When set, the Rust crawler refreshes once after this time each
+ * day (and on launch) instead of every `refresh_interval_secs`.
+ */
+export async function getRefreshDailyAt(): Promise<string | null> {
+  const store = await getStore();
+  const v = await store.get<string>("refresh_daily_at");
+  return typeof v === "string" && DAILY_TIME.test(v) ? v : null;
+}
+
+export async function setRefreshDailyAt(at: string | null): Promise<void> {
+  if (at !== null && !DAILY_TIME.test(at)) {
+    throw new Error(`Expected a time like "07:00", got "${at}"`);
+  }
+  const store = await getStore();
+  if (at === null) await store.delete("refresh_daily_at");
+  else await store.set("refresh_daily_at", at);
   await store.save();
 }
 

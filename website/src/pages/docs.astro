@@ -514,7 +514,7 @@ npm run tauri build    # production .dmg + .app</code></pre>
               <tr><th>Section</th><th>Setting</th><th>What it does</th></tr>
             </thead>
             <tbody>
-              <tr><td>Feed Syncing</td><td>Refresh interval</td><td>How often feeds refresh in the background: every 15 minutes (the default) up to every 6 hours, or <strong>Manual only</strong>.</td></tr>
+              <tr><td>Feed Syncing</td><td>Refresh interval</td><td>How often feeds refresh in the background: every 15 minutes up to every 6 hours (every hour is the default), once a day at a time you choose, or <strong>Manual only</strong>. Feeds also refresh when the app opens, unless set to Manual only.</td></tr>
               <tr><td>YouTube</td><td>YouTube Data API Key</td><td>Lets you subscribe to <code>@handle</code> YouTube channels.</td></tr>
               <tr><td>Read Aloud</td><td>Voice engine</td><td>Choose <strong>System</strong> (free, offline), <strong>Google</strong> Cloud voices, or <strong>ElevenLabs</strong>.</td></tr>
               <tr><td>Read Aloud</td><td>API Key</td><td>A Google Cloud or ElevenLabs key, for the engine you chose. Stored in the macOS keychain.</td></tr>
@@ -570,7 +570,7 @@ npm run tauri build    # production .dmg + .app</code></pre>
         </p>
         <p>Network requests only happen for things you'd expect:</p>
         <ul>
-          <li>Fetching the feeds and article pages you subscribe to (feeds also refresh in the background — every 15 minutes by default, configurable in <a href="#settings">Settings → Feed Syncing</a>).</li>
+          <li>Fetching the feeds and article pages you subscribe to (feeds also refresh in the background — every hour by default and when the app opens, configurable in <a href="#settings">Settings → Feed Syncing</a>).</li>
           <li>A once-a-day update check to GitHub (no personal data is sent; turn it off in <a href="#updates">Settings → Updates</a>).</li>
           <li>Loading site favicons.</li>
           <li>Resolving YouTube handles (only if you add a YouTube API key).</li>
