@@ -37,6 +37,10 @@ pub struct RefreshResult {
     pub new_items: usize,
     pub feeds_checked: usize,
     pub feeds_failed: usize,
+    /// (feed title, new article count) for feeds with new articles; used for
+    /// the notification banner, not sent to the frontend.
+    #[serde(skip)]
+    pub new_by_feed: Vec<(String, usize)>,
 }
 
 /// Shared between the background loop and the manual refresh command: only one
@@ -485,6 +489,7 @@ async fn prune_feed(
 struct FeedToFetch {
     id: String,
     url: String,
+    title: Option<String>,
     validators: Validators,
 }
 
@@ -496,7 +501,7 @@ async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
         .map_err(|e| e.to_string())?;
 
     let feeds: Vec<FeedToFetch> = sqlx::query(
-        "SELECT f.id, f.url, f.etag, f.last_modified
+        "SELECT f.id, f.url, f.title, f.etag, f.last_modified
          FROM feeds f JOIN subscriptions s ON s.feed_id = f.id",
     )
     .fetch_all(pool)
@@ -506,6 +511,7 @@ async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
     .map(|row| FeedToFetch {
         id: row.get("id"),
         url: row.get("url"),
+        title: row.get("title"),
         validators: Validators {
             etag: row.get("etag"),
             last_modified: row.get("last_modified"),
@@ -516,6 +522,7 @@ async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
     let feeds_checked = feeds.len();
     let mut new_items = 0usize;
     let mut feeds_failed = 0usize;
+    let mut new_by_feed: Vec<(String, usize)> = Vec::new();
 
     // Fetch several feeds at once; write to the database one feed at a time as
     // each fetch completes.
@@ -554,6 +561,10 @@ async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
         match result {
             Ok(feed_new) => {
                 new_items += feed_new;
+                if feed_new > 0 {
+                    let title = feed.title.clone().unwrap_or_else(|| feed.url.clone());
+                    new_by_feed.push((title, feed_new));
+                }
                 // Best-effort; outside the refresh transaction.
                 if let Err(e) = prune_feed(pool, &feed.id, now).await {
                     eprintln!("Prune failed for {}: {e}", feed.url);
@@ -571,6 +582,7 @@ async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
         new_items,
         feeds_checked,
         feeds_failed,
+        new_by_feed,
     })
 }
 
@@ -728,9 +740,12 @@ pub async fn run_crawler(app: AppHandle) {
         ) && !retry_blocked(now, state.last_success(), state.last_attempt());
 
         if due {
-            if let Err(e) = refresh_locked(&app, &pool).await {
-                eprintln!("Background crawler error: {e}");
-                state.record(Utc::now(), false);
+            match refresh_locked(&app, &pool).await {
+                Ok(result) => crate::notify::notify_new_articles(&app, &result.new_by_feed),
+                Err(e) => {
+                    eprintln!("Background crawler error: {e}");
+                    state.record(Utc::now(), false);
+                }
             }
         }
         at_launch = false;

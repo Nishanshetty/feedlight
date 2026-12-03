@@ -196,6 +196,12 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
   - A `RefreshState` lock keeps refreshes from overlapping. Emits
     `feedlight://refresh-status` at start and end, and `feedlight://feeds-refreshed`
     with the result; `is_refreshing` reports whether one is running.
+- [notify.rs](../src-tauri/src/notify.rs) — new-article banners via
+  `tauri-plugin-notification`. After a background or launch refresh (never the
+  refresh button), sends one summary ("12 new articles / From A, B and 3 more") when
+  `notify_new_articles` is on (default off) and the main window isn't focused.
+  Local only. In dev builds the plugin sends as `com.apple.Terminal` (no bundle),
+  and macOS shows no banner for the frontmost app, so test from the background.
 - [macos.rs](../src-tauri/src/macos.rs) — macOS-only hardening for the wake-from-sleep
   AppKit crash: logs uncaught `NSException`s (name + reason) to
   `app_data_dir/crash.log` and hardens window handling.
@@ -219,6 +225,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | [obsidian-sync.ts](../src/lib/obsidian-sync.ts) | Automatic Obsidian sync: on when a vault folder is set; covers saved or highlighted items; `queueObsidianSync` debounces per item |
 | [hooks/use-feed-refresh.ts](../src/lib/hooks/use-feed-refresh.ts) | Subscribes to `feedlight://feeds-refreshed` |
 | [hooks/use-refresh-status.ts](../src/lib/hooks/use-refresh-status.ts) | Whether a refresh is running (`is_refreshing` + `feedlight://refresh-status`) |
+| [hooks/use-dock-badge.ts](../src/lib/hooks/use-dock-badge.ts) | Dock icon unread badge (`setBadgeCount`), fed by `SidebarContent`; `dock_badge` setting, default on |
 | [hooks/use-keyboard-shortcuts.ts](../src/lib/hooks/use-keyboard-shortcuts.ts) | Global keyboard shortcuts |
 
 ### Pages & routing
@@ -250,6 +257,7 @@ plus [SavedView](../src/components/SavedView.tsx), [HighlightsView](../src/compo
 | YouTube channels | `AddFeedForm` | `feed::resolve_youtube_handle` |
 | Timeline / search / density | `Timeline`, `TimelineList`, `FeedItemCard` | — (reads via `db.ts`) |
 | Background refresh | `use-feed-refresh` | `crawler` + `feedlight://feeds-refreshed` |
+| Notifications | `use-dock-badge`, `NotificationsSection` in `SettingsPage` | `notify` (called from `crawler::run_crawler`) |
 | Reader / extraction | `ArticlePane` | `extract::fetch_article_html`, `fetch_image_base64` |
 | Resume reading | `ArticlePane` scroll → `item_states.read_progress` | — |
 | Text-to-speech | `ArticlePane` (system) | `tts::synthesize_speech`, `list_tts_voices` (google) |

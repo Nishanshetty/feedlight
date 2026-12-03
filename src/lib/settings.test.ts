@@ -220,3 +220,18 @@ describe("refresh schedule", () => {
     await expect(settings.getRefreshDailyAt()).resolves.toBeNull();
   });
 });
+
+describe("notification settings", () => {
+  it("shows the Dock badge by default and remembers turning it off", async () => {
+    await expect(settings.getDockBadge()).resolves.toBe(true);
+    await settings.setDockBadge(false);
+    await expect(settings.getDockBadge()).resolves.toBe(false);
+  });
+
+  it("keeps new-article banners off until turned on", async () => {
+    await expect(settings.getNotifyNewArticles()).resolves.toBe(false);
+    await settings.setNotifyNewArticles(true);
+    expect(storeMap.get("notify_new_articles")).toBe(true);
+    await expect(settings.getNotifyNewArticles()).resolves.toBe(true);
+  });
+});
