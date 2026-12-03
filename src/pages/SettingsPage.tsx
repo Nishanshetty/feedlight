@@ -9,6 +9,7 @@ import {
   onObsidianSyncError,
   syncAllToObsidian,
 } from "../lib/obsidian-sync";
+import { showDockBadge } from "../lib/hooks/use-dock-badge";
 import {
   hasYouTubeApiKey,
   setYouTubeApiKey,
@@ -24,6 +25,10 @@ import {
   setRefreshIntervalSecs,
   getRefreshDailyAt,
   setRefreshDailyAt,
+  getDockBadge,
+  setDockBadge,
+  getNotifyNewArticles,
+  setNotifyNewArticles,
   getObsidianVaultPath,
   setObsidianVaultPath,
   hasGoogleTtsApiKey,
@@ -278,6 +283,111 @@ function FeedSyncingSection() {
             </button>
           </div>
         )}
+      </div>
+    </section>
+  );
+}
+
+function NotificationSwitch({
+  checked,
+  label,
+  onToggle,
+}: {
+  checked: boolean;
+  label: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={onToggle}
+      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 ${checked ? "bg-primary" : "bg-outline/30"}`}
+    >
+      <span
+        className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow ring-0 transition-transform duration-200 ${checked ? "translate-x-5" : "translate-x-0"}`}
+      />
+    </button>
+  );
+}
+
+function NotificationsSection() {
+  const [badge, setBadge] = useState(true);
+  const [banners, setBanners] = useState(false);
+
+  useEffect(() => {
+    getDockBadge().then(setBadge).catch(console.error);
+    getNotifyNewArticles().then(setBanners).catch(console.error);
+  }, []);
+
+  async function toggleBadge() {
+    const next = !badge;
+    setBadge(next);
+    try {
+      await setDockBadge(next);
+      // Turning it on shows the count the next time the feed list loads.
+      if (!next) await showDockBadge(0);
+    } catch (e) {
+      console.error(e);
+      setBadge(!next);
+    }
+  }
+
+  async function toggleBanners() {
+    const next = !banners;
+    setBanners(next);
+    try {
+      await setNotifyNewArticles(next);
+    } catch (e) {
+      console.error(e);
+      setBanners(!next);
+    }
+  }
+
+  return (
+    <section className="space-y-3">
+      <h2 className="text-ui-small font-label font-bold uppercase tracking-[0.14em] text-outline">
+        Notifications
+      </h2>
+
+      <div className="border border-outline-variant p-5 flex items-center justify-between gap-4">
+        <div>
+          <p className="text-sm font-headline font-semibold text-on-surface">
+            Unread Count on Dock Icon
+          </p>
+          <p className="text-xs font-body text-on-surface-variant mt-0.5">
+            Shows how many articles you haven&apos;t read yet on
+            Feedlight&apos;s Dock icon.
+          </p>
+        </div>
+        <NotificationSwitch
+          checked={badge}
+          label="Show unread count on the Dock icon"
+          onToggle={toggleBadge}
+        />
+      </div>
+
+      <div className="border border-outline-variant p-5 space-y-3">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-headline font-semibold text-on-surface">
+              New Article Notifications
+            </p>
+            <p className="text-xs font-body text-on-surface-variant mt-0.5">
+              When a background refresh finds new articles while Feedlight
+              isn&apos;t the active window, show one summary notification. Needs
+              auto-refresh to be on. Notifications appear only while Feedlight
+              is in the background. Manage or allow them in System Settings →
+              Notifications.
+            </p>
+          </div>
+          <NotificationSwitch
+            checked={banners}
+            label="Notify about new articles"
+            onToggle={toggleBanners}
+          />
+        </div>
       </div>
     </section>
   );
@@ -1784,6 +1894,7 @@ export default function SettingsPage() {
         </header>
         <div className="px-reading-margin-mobile lg:px-16 2xl:px-reading-margin-desktop max-w-3xl space-y-stack-md pb-stack-lg">
           <FeedSyncingSection />
+          <NotificationsSection />
 
           <section className="space-y-3">
             <h2 className="text-ui-small font-label font-bold uppercase tracking-[0.14em] text-outline">

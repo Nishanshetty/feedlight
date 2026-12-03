@@ -3,6 +3,7 @@ mod crawler;
 #[cfg(target_os = "macos")]
 mod macos;
 mod migrations;
+mod notify;
 
 #[cfg(target_os = "macos")]
 use tauri::Manager;
@@ -17,6 +18,8 @@ pub fn run() {
         // against the public key in tauri.conf.json. Process restarts afterwards.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // Local banners for new articles (notify.rs); no network.
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:feedlight.db", migrations::all())

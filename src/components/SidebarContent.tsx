@@ -13,6 +13,7 @@ import AddFeedForm from "./AddFeedForm";
 import OpmlControls from "./OpmlControls";
 import SidebarNav from "./SidebarNav";
 import type { FeedEntry, NavFilter } from "./SidebarNav";
+import { useDockBadge } from "../lib/hooks/use-dock-badge";
 
 type Props = {
   feeds: SubscribedFeed[];
@@ -70,6 +71,8 @@ export default function SidebarContent({
       })
       .catch(console.error);
   }, [feeds, refreshKey]);
+
+  useDockBadge(Object.values(unreadByFeed).reduce((sum, n) => sum + n, 0));
 
   // Build groups: folder → FeedEntry[]
   const groups: Record<string, FeedEntry[]> = {};

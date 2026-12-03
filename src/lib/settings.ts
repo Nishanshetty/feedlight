@@ -195,6 +195,35 @@ export async function setAutoUpdateCheck(enabled: boolean): Promise<void> {
   await store.save();
 }
 
+/** Whether the Dock icon shows the unread count. On by default. */
+export async function getDockBadge(): Promise<boolean> {
+  const store = await getStore();
+  const v = await store.get<boolean>("dock_badge");
+  return typeof v === "boolean" ? v : true;
+}
+
+export async function setDockBadge(enabled: boolean): Promise<void> {
+  const store = await getStore();
+  await store.set("dock_badge", enabled);
+  await store.save();
+}
+
+/**
+ * Whether a background refresh that finds new articles shows a macOS banner
+ * while Feedlight isn't focused. Off by default. Read by Rust (notify.rs).
+ */
+export async function getNotifyNewArticles(): Promise<boolean> {
+  const store = await getStore();
+  const v = await store.get<boolean>("notify_new_articles");
+  return typeof v === "boolean" ? v : false;
+}
+
+export async function setNotifyNewArticles(enabled: boolean): Promise<void> {
+  const store = await getStore();
+  await store.set("notify_new_articles", enabled);
+  await store.save();
+}
+
 /** When the last automatic update check ran, in ms since the epoch; 0 if never. */
 export async function getLastUpdateCheck(): Promise<number> {
   const store = await getStore();
