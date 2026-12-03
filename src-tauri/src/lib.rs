@@ -22,6 +22,7 @@ pub fn run() {
                 .add_migrations("sqlite:feedlight.db", migrations::all())
                 .build(),
         )
+        .manage(crawler::RefreshState::default())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {
@@ -66,6 +67,7 @@ pub fn run() {
             commands::video::open_video_window,
             commands::pdf::extract_pdf_text,
             crawler::refresh_feeds_now,
+            crawler::is_refreshing,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Feedlight");

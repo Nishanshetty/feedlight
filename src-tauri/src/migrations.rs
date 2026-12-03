@@ -41,6 +41,12 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../migrations/006_tags.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 7,
+            description: "feed_fetch_state",
+            sql: include_str!("../migrations/007_feed_fetch_state.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }
 

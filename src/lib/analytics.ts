@@ -15,6 +15,8 @@ export type ClassifiedFeed = {
   weeklyPostVolume: number;
   daysSinceLastPost: number | null;
   isFailing: boolean;
+  /** Why the last refresh failed, when `isFailing` because of an error. */
+  lastError: string | null;
 };
 
 export type AnalyticsResult = {
@@ -56,13 +58,11 @@ export function classifyFeeds(raw: FeedAnalytics[]): AnalyticsResult {
       );
     }
 
-    let isFailing = false;
-    if (rf.last_fetched_at) {
-      const elapsed = Date.now() - new Date(rf.last_fetched_at).getTime();
-      isFailing = elapsed > Math.max(86_400_000, rf.fetch_interval * 3 * 1000);
-    } else {
-      isFailing = true;
-    }
+    // Failing means the crawler's last attempt at this feed failed (or it was
+    // never fetched). Time since the last fetch is not a signal: with a daily
+    // schedule, manual-only refresh or a Mac that was off, healthy feeds can go
+    // days between fetches.
+    const isFailing = Number(rf.error_count) > 0 || rf.last_fetched_at === null;
 
     return {
       feedId: rf.feed_id,
@@ -79,6 +79,7 @@ export function classifyFeeds(raw: FeedAnalytics[]): AnalyticsResult {
       weeklyPostVolume,
       daysSinceLastPost,
       isFailing,
+      lastError: rf.last_error,
     };
   });
 

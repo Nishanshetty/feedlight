@@ -65,7 +65,7 @@ Runs on [Ollama](https://ollama.com) or any OpenAI-compatible server (llama.cpp,
 - **Folders, tags and a Saved list**, plus Today and per-feed views.
 - **OPML import and export** to move from Feedly, Inoreader or any other reader.
 - **Feed analytics** to find noisy, ignored and dead feeds.
-- **Background refresh** every 15 minutes by default (or on your own schedule).
+- **Background refresh** every hour by default, once a day at a time you pick, or on your own schedule — plus a check whenever the app opens.
 
 **Privacy**
 - No telemetry. Apart from fetching your feeds and the services you set up yourself (AI, cloud voices, YouTube), the only request Feedlight makes on its own is a once-a-day update check to GitHub, which you can turn off.

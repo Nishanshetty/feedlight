@@ -187,3 +187,36 @@ describe("resetSettings", () => {
     expect(keychain.size).toBe(0);
   });
 });
+
+describe("refresh schedule", () => {
+  it("defaults to refreshing every hour", async () => {
+    await expect(settings.getRefreshIntervalSecs()).resolves.toBe(3600);
+  });
+
+  it("keeps a chosen interval, including manual only", async () => {
+    await settings.setRefreshIntervalSecs(0);
+    await expect(settings.getRefreshIntervalSecs()).resolves.toBe(0);
+  });
+
+  it("saves and clears the daily time", async () => {
+    await expect(settings.getRefreshDailyAt()).resolves.toBeNull();
+
+    await settings.setRefreshDailyAt("07:30");
+    await expect(settings.getRefreshDailyAt()).resolves.toBe("07:30");
+
+    await settings.setRefreshDailyAt(null);
+    expect(storeMap.has("refresh_daily_at")).toBe(false);
+    await expect(settings.getRefreshDailyAt()).resolves.toBeNull();
+  });
+
+  it("rejects times the crawler can't read", async () => {
+    await expect(settings.setRefreshDailyAt("7:30")).rejects.toThrow();
+    await expect(settings.setRefreshDailyAt("24:00")).rejects.toThrow();
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it("ignores a malformed stored time", async () => {
+    storeMap.set("refresh_daily_at", "noon");
+    await expect(settings.getRefreshDailyAt()).resolves.toBeNull();
+  });
+});

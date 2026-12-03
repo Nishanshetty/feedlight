@@ -5,6 +5,10 @@ export interface Feed {
   site_url: string | null;
   last_fetched_at: string | null;
   etag: string | null;
+  last_modified: string | null;
+  /** Why the last refresh of this feed failed; `null` once it succeeds again. */
+  last_error: string | null;
+  error_count: number;
   fetch_interval: number;
   created_at: string;
 }
@@ -93,6 +97,8 @@ export interface FeedAnalytics {
   starred_items: number;
   last_fetched_at: string | null;
   fetch_interval: number;
+  last_error: string | null;
+  error_count: number;
   oldest_item_date: string | null;
   newest_item_date: string | null;
 }

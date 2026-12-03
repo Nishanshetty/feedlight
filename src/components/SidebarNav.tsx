@@ -8,6 +8,8 @@ export type FeedEntry = {
   title: string;
   siteUrl: string | null;
   unread: number;
+  /** Why the last refresh failed, or `null` when it succeeded. */
+  lastError: string | null;
 };
 
 export type NavFilter = {
@@ -662,6 +664,25 @@ export default function SidebarNav({
                           <span className="min-w-0 flex-1 truncate text-left">
                             {entry.title}
                           </span>
+                          {entry.lastError && (
+                            <span
+                              title={`Couldn't refresh: ${entry.lastError}`}
+                              aria-label="Refresh failed"
+                              className="shrink-0 text-error"
+                            >
+                              <svg
+                                className="h-3 w-3"
+                                viewBox="0 0 20 20"
+                                fill="currentColor"
+                              >
+                                <path
+                                  fillRule="evenodd"
+                                  d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z"
+                                  clipRule="evenodd"
+                                />
+                              </svg>
+                            </span>
+                          )}
                           {entry.unread > 0 && (
                             <span className="shrink-0 rounded-full bg-surface-container-high px-1.5 py-0.5 text-ui-small font-label text-on-surface-variant">
                               {entry.unread > 99 ? "99+" : entry.unread}

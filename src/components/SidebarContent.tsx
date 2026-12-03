@@ -82,6 +82,7 @@ export default function SidebarContent({
       title: feed.title ?? feed.url,
       siteUrl: feed.site_url ?? feed.url,
       unread: unreadByFeed[feed.id] ?? 0,
+      lastError: feed.last_error,
     });
   }
 
