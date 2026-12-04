@@ -49,6 +49,7 @@ and the background crawler pushes a Tauri **event** back to the frontend.
 | Feed parsing | `feed-rs` (Rust) |
 | Article extraction | `@mozilla/readability` + `dompurify` (JS) |
 | HTTP | `reqwest` (Rust) |
+| MCP server | `rmcp` (Rust), in the separate `feedlight-mcp` crate |
 
 ---
 
@@ -176,6 +177,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | `extract` | `fetch_article_html`, `fetch_image_base64` | Fetch raw HTML for Readability; inline images past CSP |
 | `tts` | `synthesize_speech`, `list_tts_voices` | Google Cloud TTS (REST, user API key) |
 | `ai` | `list_local_models`, `check_gemini`, `chat_article`, `suggest_questions`, `key_takeaways`, `generate_digest`, `generate_discover_queries` | Prompts in `ai/mod.rs`; transport per backend (`ai/ollama.rs`, `ai/openai.rs`, `ai/gemini.rs`) behind `ai/provider.rs`. `provider::context_tokens` looks up the model's context window once per launch (Ollama `/api/show`, llama.cpp `n_ctx`); every Ollama request sends it as `num_ctx` |
+| `mcp` | `mcp_server_info` | Path and arguments of the bundled `feedlight-mcp` binary, for the setup snippets in Settings → Integrations |
 | `video` | `open_video_window` | Open a YouTube watch page top-level in its own window |
 | `export` | `sync_note`, `find_note` | Create/update one Obsidian note per article. Rewrites only Feedlight's frontmatter keys and the text between `<!-- feedlight:start/end -->`; finds notes again by `feedlight_id`; never deletes |
 
@@ -202,6 +204,42 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
   `notify_new_articles` is on (default off) and the main window isn't focused.
   Local only. In dev builds the plugin sends as `com.apple.Terminal` (no bundle),
   and macOS shows no banner for the frontmost app, so test from the background.
+- [crates/feedlight-mcp/](../src-tauri/crates/feedlight-mcp/) — a separate crate
+  (Cargo workspace member) that builds the `feedlight-mcp` binary: a **read-only MCP
+  server over stdio** for AI assistants (Claude Desktop, Claude Code, …). The
+  assistant starts it, not the app, so it works while Feedlight is closed.
+  - Ships in `Feedlight.app/Contents/MacOS/` via `bundle.externalBin`.
+    [scripts/build-mcp.sh](../scripts/build-mcp.sh) builds it into
+    `src-tauri/binaries/feedlight-mcp-<target-triple>` (universal via `lipo`) from
+    `beforeBuildCommand` / `beforeDevCommand`. The app crate's build script fails if
+    that file is missing, so run `npm run build:mcp` once on a fresh checkout before
+    `cargo test` (CI does).
+  - Opens `feedlight.db` with `mode=ro` and a 5 s busy timeout, and requires schema
+    version 6. Tools: `list_feeds`, `search_articles`, `get_recent`, `get_saved`,
+    `get_article`, `get_highlights`, `list_tags`. Search is `LIKE` over title, feed
+    content and archived content.
+  - **Feed articles only.** Every query excludes the `__saved__` feed
+    (`FEED_ARTICLE_SQL`): pages and PDFs opened with ⌘L, their highlights, and their
+    tag counts are never shared, since they can be personal files. Links that aren't
+    http(s) are dropped (`web_link`). "Saved" means `is_starred` (`is_saved` is
+    never written).
+  - Lists are paged (`limit` 1–100, `offset`; results carry `has_more` and
+    `next_offset`) and show each link once, merging read/saved state across feeds
+    that carry the same post. The kept copy is the one with the user's state, else
+    the one from the feed followed first (`subscriptions.created_at`), so the same
+    feed wins every time; write tools (v2) should update every copy. Per-feed unread
+    counts aren't deduplicated; `list_feeds` marks sharing feeds in `overlaps_with`.
+    Tag filters and `list_tags` merge spellings that differ only in case, hyphens, underscores or spaces (`fold_tag`); `list_tags` hides
+    unused tags by default. Bad input (limit out of range, empty query, `since` not
+    before `until`, unknown feed, tag or article) returns an error, not an empty list.
+  - Answers only while the `mcp_enabled` setting is on; it re-reads `settings.json`
+    on every call. `get_article` returns at most
+    100K characters per call (`max_chars` 500–100,000) and pages with
+    `offset_chars` / `next_offset_chars`. Descriptions of every tool that returns
+    feed text say it's untrusted third-party content. `--profile dev` reads the dev
+    build's data folder.
+  - Its tests build a database from the real `src-tauri/migrations/*.sql`, so a
+    schema change that breaks a query fails CI.
 - [macos.rs](../src-tauri/src/macos.rs) — macOS-only hardening for the wake-from-sleep
   AppKit crash: logs uncaught `NSException`s (name + reason) to
   `app_data_dir/crash.log` and hardens window handling.
@@ -269,6 +307,7 @@ plus [SavedView](../src/components/SavedView.tsx), [HighlightsView](../src/compo
 | OPML | `OpmlControls`, `opml.ts` | — |
 | Analytics | `AnalyticsDashboard`, `analytics.ts` | — |
 | Settings / keys | `SettingsPage`, `settings.ts` | `credentials::*` |
+| AI assistants (MCP) | `IntegrationsSection` in `SettingsPage`, `mcp.ts` | `mcp::mcp_server_info`; `crates/feedlight-mcp` |
 
 ---
 
@@ -279,7 +318,8 @@ Two stores, by sensitivity:
 - **Preferences** → `tauri-plugin-store` (`settings.json` in the app data dir), via
   [src/lib/settings.ts](../src/lib/settings.ts): `tts_engine` (`system` | `google`),
   `tts_voice`, `tts_voice_lang`, `app_theme`, `obsidian_vault_path`, `ai_enabled`,
-  `ai_provider`, `ai_local_protocol`, `local_api_url`, `local_model`, `gemini_model`. (Four
+  `ai_provider`, `ai_local_protocol`, `local_api_url`, `local_model`, `gemini_model`,
+  `mcp_enabled` (also read by `feedlight-mcp`). (Four
   of these were `ollama_*` while the Local provider could only mean Ollama: `ollama_enabled`,
   `ollama_url`, `ollama_model`, and the `ai_provider` value `ollama`. Each is read from its
   old name as a fallback and written under the new one on the next save, so existing installs

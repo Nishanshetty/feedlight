@@ -2,6 +2,9 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Feedlight Dev",
   "identifier": "app.feedlight.dev",
+  "build": {
+    "beforeDevCommand": "npm run build:mcp && npm run dev"
+  },
   "app": {
     "windows": [
       {

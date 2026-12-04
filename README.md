@@ -71,6 +71,7 @@ Runs on [Ollama](https://ollama.com) or any OpenAI-compatible server (llama.cpp,
 **Privacy**
 - No telemetry. Apart from fetching your feeds and the services you set up yourself (AI, cloud voices, YouTube), the only request Feedlight makes on its own is a once-a-day update check to GitHub, which you can turn off.
 - API keys are stored in the macOS keychain, never in a settings file.
+- AI assistants can read your library only if you turn it on (Settings → Integrations). What they read goes to the model they use.
 
 ### Keyboard shortcuts
 
@@ -153,6 +154,24 @@ saved for the other protocol stays in the keychain, unused, until you switch bac
 
 Either way, open any article and click ✦ in the reader header to get its key points.
 
+### Use Feedlight from AI assistants (MCP)
+
+Feedlight includes a read-only [MCP](https://modelcontextprotocol.io) server, so Claude
+Desktop, Claude Code and other MCP assistants can search your feeds, articles, highlights
+and notes. Ask things like *"what did I read about Postgres indexing this month?"* or
+*"draft a newsletter from this week's starred articles."*
+
+1. Settings → **Integrations** → turn on **Let AI Assistants Read Your Library** and confirm
+2. Copy the snippet for your assistant:
+   - **Claude Code:** run `claude mcp add --scope user feedlight -- /Applications/Feedlight.app/Contents/MacOS/feedlight-mcp`
+   - **Claude Desktop:** add the server from the JSON in Settings to the `mcpServers` block of `~/Library/Application Support/Claude/claude_desktop_config.json` (create the file if it doesn't exist), then quit and reopen Claude Desktop
+
+The server can't change anything, works while Feedlight is closed, and stops answering
+as soon as you turn the switch off. Only articles from your feeds are shared: pages and
+PDFs you opened directly (⌘L) never are. Whatever the assistant reads is sent to the model it
+uses, which for most assistants is a cloud service. Full text is only stored for articles
+you saved or highlighted; for the rest the assistant sees what the feed provided.
+
 ---
 
 ## Build from source
@@ -210,6 +229,8 @@ src-tauri/            # Rust / Tauri backend
     commands/         # fetch_feed, fetch_article_html, tts, ai/, resolve_youtube_handle
     crawler.rs        # background feed refresh loop
     lib.rs            # Tauri app setup
+  crates/
+    feedlight-mcp/    # read-only MCP server for AI assistants (bundled binary)
   migrations/         # SQLite schema
 website/              # feedlight.app (Astro)
 ```

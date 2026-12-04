@@ -69,6 +69,7 @@ pub fn run() {
             commands::ai::generate_discover_queries,
             commands::video::open_video_window,
             commands::pdf::extract_pdf_text,
+            commands::mcp::mcp_server_info,
             crawler::refresh_feeds_now,
             crawler::is_refreshing,
         ])

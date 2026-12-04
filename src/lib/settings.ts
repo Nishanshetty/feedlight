@@ -195,6 +195,23 @@ export async function setAutoUpdateCheck(enabled: boolean): Promise<void> {
   await store.save();
 }
 
+/**
+ * Whether AI assistants (Claude Desktop, Claude Code, …) may read the library
+ * through the bundled feedlight-mcp server. Off by default; turning it on asks
+ * for consent first. Read by feedlight-mcp itself on every request, so keep
+ * the key in sync with src-tauri/crates/feedlight-mcp/src/paths.rs.
+ */
+export async function getMcpEnabled(): Promise<boolean> {
+  const store = await getStore();
+  return (await store.get<boolean>("mcp_enabled")) === true;
+}
+
+export async function setMcpEnabled(enabled: boolean): Promise<void> {
+  const store = await getStore();
+  await store.set("mcp_enabled", enabled);
+  await store.save();
+}
+
 /** Whether the Dock icon shows the unread count. On by default. */
 export async function getDockBadge(): Promise<boolean> {
   const store = await getStore();

@@ -3,6 +3,7 @@ pub mod credentials;
 pub mod export;
 pub mod extract;
 pub mod feed;
+pub mod mcp;
 pub mod pdf;
 pub mod tts;
 pub mod video;
