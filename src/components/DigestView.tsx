@@ -1,7 +1,12 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { get24hItems } from "../lib/db";
-import { getAiSettings, aiConfig } from "../lib/settings";
+import {
+  DIGEST_LANGUAGE_AUTO,
+  digestLanguageNote,
+  getDigestLanguages,
+} from "../lib/digest-language";
+import { getAiSettings, setAiSettings, aiConfig } from "../lib/settings";
 import type { DigestItem } from "../types/database";
 
 type DigestSection = {
@@ -12,7 +17,13 @@ type DigestSection = {
 type State =
   | { kind: "idle" }
   | { kind: "loading" }
-  | { kind: "done"; summary: string; sections: DigestSection[]; total: number }
+  | {
+      kind: "done";
+      summary: string;
+      sections: DigestSection[];
+      total: number;
+      languageNote: string | null;
+    }
   | { kind: "error"; message: string };
 
 export default function DigestView() {
@@ -36,7 +47,13 @@ export default function DigestView() {
       }
 
       if (raw.length === 0) {
-        setState({ kind: "done", summary: "", sections: [], total: 0 });
+        setState({
+          kind: "done",
+          summary: "",
+          sections: [],
+          total: 0,
+          languageNote: null,
+        });
         return;
       }
 
@@ -61,14 +78,54 @@ export default function DigestView() {
       const result = await invoke<{
         overall_summary: string;
         article_count: number;
-      }>("generate_digest", { config: aiConfig(settings), articles });
+        asked_language: string | null;
+        answered_language: string | null;
+        language_matched: boolean;
+      }>("generate_digest", {
+        config: aiConfig(settings),
+        articles,
+        language: settings.digestLanguage,
+        // The locale lives here, not in Rust.
+        appLanguage: navigator.language,
+      });
+
+      // Only the mismatch needs names, and Rust's list is what names codes the
+      // app's own locale cannot read.
+      const languages = result.language_matched
+        ? []
+        : await getDigestLanguages().catch(() => []);
 
       setState({
         kind: "done",
         summary: result.overall_summary,
         sections,
         total: raw.length,
+        languageNote: result.language_matched
+          ? null
+          : digestLanguageNote(
+              result.asked_language,
+              result.answered_language,
+              languages,
+            ),
       });
+    } catch (err) {
+      setState({ kind: "error", message: String(err) });
+    }
+  }
+
+  /**
+   * The way out of a model that will not answer in the chosen language: put the
+   * Digest back on the language its articles are in, and generate again right
+   * away instead of leaving the reader with a note and a second click.
+   */
+  async function useAutoLanguage() {
+    try {
+      const settings = await getAiSettings();
+      await setAiSettings({
+        ...settings,
+        digestLanguage: DIGEST_LANGUAGE_AUTO,
+      });
+      await generate();
     } catch (err) {
       setState({ kind: "error", message: String(err) });
     }
@@ -167,6 +224,20 @@ export default function DigestView() {
                 </li>
               ))}
             </ul>
+
+            {state.languageNote && (
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <p className="text-ui-small font-body text-on-surface-variant">
+                  {state.languageNote}
+                </p>
+                <button
+                  onClick={useAutoLanguage}
+                  className="shrink-0 px-3 py-1.5 text-ui-small font-label uppercase tracking-[0.14em] border border-outline-variant text-on-surface-variant transition-colors hover:border-primary hover:text-primary"
+                >
+                  Use Auto
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Per-feed sections */}

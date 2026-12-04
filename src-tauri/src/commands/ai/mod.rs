@@ -4,6 +4,7 @@
 //! restating every prompt.
 
 mod gemini;
+mod language;
 mod ollama;
 mod openai;
 mod provider;
@@ -11,6 +12,7 @@ mod provider;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
+pub use language::LanguageInfo;
 pub use provider::{AiConfig, ChatMessage, LocalModel, LocalProtocol};
 
 #[derive(Deserialize)]
@@ -24,6 +26,22 @@ pub struct DigestArticle {
 pub struct DigestResult {
     pub overall_summary: String,
     pub article_count: usize,
+    /// The language the highlights were asked for, or `None` when the app had
+    /// no language it could both name and verify and left the choice to the
+    /// model.
+    pub asked_language: Option<String>,
+    /// What the answer turned out to be in, when the app could tell.
+    pub answered_language: Option<String>,
+    /// `false` only when the two differ and the retry did not fix it, which is
+    /// what makes the Digest say so instead of quietly switching languages.
+    pub language_matched: bool,
+}
+
+/// Languages the digest can be asked for, for the picker in Settings. Every
+/// one is a language the app can also recognize in the finished answer.
+#[tauri::command]
+pub fn digest_languages() -> Vec<LanguageInfo> {
+    language::offered()
 }
 
 /// Lists the models the Local provider offers, over whichever protocol it is
@@ -221,46 +239,106 @@ pub async fn key_takeaways(
 pub async fn generate_digest(
     config: AiConfig,
     articles: Vec<DigestArticle>,
+    // What the reader picked in Settings: "auto" or a language code. Absent
+    // reads as auto, which is also what a Settings file written before this
+    // setting existed holds.
+    language: Option<String>,
+    // The app's own language, used only when the articles give nothing to go
+    // on. It comes from the frontend, which is where the locale is known.
+    app_language: Option<String>,
 ) -> Result<DigestResult, String> {
     let article_count = articles.len();
     if article_count == 0 {
         return Ok(DigestResult {
             overall_summary: String::new(),
             article_count: 0,
+            asked_language: None,
+            answered_language: None,
+            language_matched: true,
         });
     }
 
-    // Group articles by feed and build a compact prompt (300 chars per article)
-    let mut by_feed: std::collections::BTreeMap<&str, Vec<&DigestArticle>> =
+    // Group articles by feed and build a compact prompt. The snippets are cut
+    // once, so the language decided below is decided from exactly the text the
+    // model is shown (300 chars per article, 40 articles).
+    let shown: Vec<&DigestArticle> = articles.iter().take(40).collect();
+    let snippets: Vec<String> = shown
+        .iter()
+        .map(|a| a.content.chars().take(300).collect())
+        .collect();
+
+    let mut by_feed: std::collections::BTreeMap<&str, Vec<usize>> =
         std::collections::BTreeMap::new();
-    for a in articles.iter().take(40) {
-        by_feed.entry(a.feed_title.as_str()).or_default().push(a);
+    for (i, a) in shown.iter().enumerate() {
+        by_feed.entry(a.feed_title.as_str()).or_default().push(i);
     }
 
     let mut sections = String::new();
-    for (feed, items) in &by_feed {
+    for (feed, indices) in &by_feed {
         sections.push_str(&format!("\n== {feed} ==\n"));
-        for (i, a) in items.iter().enumerate() {
-            let snippet: String = a.content.chars().take(300).collect();
-            sections.push_str(&format!("{}. \"{}\"\n{snippet}\n\n", i + 1, a.title));
+        for (n, &i) in indices.iter().enumerate() {
+            sections.push_str(&format!(
+                "{}. \"{}\"\n{}\n\n",
+                n + 1,
+                shown[i].title,
+                snippets[i]
+            ));
         }
     }
 
-    let prompt = format!(
-        "The following are news articles published in the last 24 hours, grouped by source.\n\
-Write exactly 4-6 key highlights covering the main themes and notable stories. \
-Each highlight must be one crisp sentence. \
-Output ONLY a plain list — one highlight per line, each line starting with \"- \". \
-No intro, no outro, no blank lines between items, no markdown other than the leading dash.\n\
-{sections}"
-    );
+    let evidence: Vec<&str> = snippets.iter().map(String::as_str).collect();
+    let asked = language::resolve(language.as_deref(), &evidence, app_language.as_deref());
 
-    let overall_summary = provider::complete(&config, prompt, 180).await?;
+    let first = provider::complete(&config, digest_prompt(&sections, asked, false), 180).await?;
+    let (overall_summary, matched) = match asked {
+        Some(language) if !language::answer_matches(language, &first) => {
+            // One retry, with the ask moved after the articles: a small model
+            // weighs what it reads last most, which is why `key_points_prompt`
+            // puts its instructions after the article too. A model that
+            // refuses twice is reported, not argued with.
+            let retry =
+                provider::complete(&config, digest_prompt(&sections, Some(language), true), 180)
+                    .await?;
+            if language::answer_matches(language, &retry) {
+                (retry, true)
+            } else {
+                (first, false)
+            }
+        }
+        _ => (first, true),
+    };
+
+    let answered_language = language::language_of(&overall_summary).map(|l| l.code.to_string());
 
     Ok(DigestResult {
         overall_summary,
         article_count,
+        asked_language: asked.map(|l| l.code.to_string()),
+        answered_language,
+        language_matched: matched,
     })
+}
+
+/// The digest prompt. The language ask sits with the other rules at the first
+/// try, and after the articles when the first answer ignored it.
+fn digest_prompt(
+    sections: &str,
+    language: Option<&language::Language>,
+    ask_after_articles: bool,
+) -> String {
+    let rules =
+        "The following are news articles published in the last 24 hours, grouped by source.\n\
+Write exactly 4-6 key highlights covering the main themes and notable stories. \
+Each highlight must be one crisp sentence. \
+Output ONLY a plain list — one highlight per line, each line starting with \"- \". \
+No intro, no outro, no blank lines between items, no markdown other than the leading dash.\n";
+    let ask = language.map(language::instruction).unwrap_or_default();
+
+    if ask_after_articles {
+        format!("{rules}{sections}\n{ask}")
+    } else {
+        format!("{rules}{ask}{sections}")
+    }
 }
 
 #[tauri::command]
@@ -387,5 +465,30 @@ mod tests {
     fn the_prompt_has_no_title_line_without_a_title() {
         assert!(key_points_prompt(None, "x").starts_with("Article:"));
         assert!(key_points_prompt(Some("   "), "x").starts_with("Article:"));
+    }
+
+    #[test]
+    fn the_digest_prompt_asks_for_the_language_with_the_other_rules() {
+        let prompt = digest_prompt("== Feeds ==\n1. \"T\"", language::find("de"), false);
+        let rules = prompt.find("Write exactly 4-6").unwrap();
+        let ask = prompt.find("in German").unwrap();
+        let articles = prompt.find("== Feeds ==").unwrap();
+        assert!(rules < ask);
+        assert!(ask < articles);
+        assert!(prompt.contains("Deutsch"));
+        assert!(prompt.contains("Do not answer in another language"));
+    }
+
+    #[test]
+    fn the_digest_retry_puts_the_ask_after_the_articles() {
+        let prompt = digest_prompt("== Feeds ==\n1. \"T\"", language::find("de"), true);
+        assert!(prompt.find("== Feeds ==").unwrap() < prompt.find("in German").unwrap());
+    }
+
+    #[test]
+    fn the_digest_prompt_asks_for_nothing_when_no_language_is_known() {
+        let plain = digest_prompt("== Feeds ==", None, false);
+        assert!(!plain.contains("Do not answer in another language"));
+        assert!(plain.contains("Write exactly 4-6"));
     }
 }

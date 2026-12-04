@@ -57,6 +57,12 @@ import {
   type TtsEngine,
   type LocalModel,
 } from "../lib/settings";
+import {
+  DIGEST_LANGUAGE_AUTO,
+  digestLanguageName,
+  getDigestLanguages,
+  type DigestLanguage,
+} from "../lib/digest-language";
 import { eraseAllData } from "../lib/db";
 import {
   claudeCodeCommand,
@@ -448,6 +454,7 @@ function AiSection() {
     localApiUrl: "http://localhost:11434",
     localModel: "llama3.2",
     geminiModel: GEMINI_DEFAULT_MODEL,
+    digestLanguage: DIGEST_LANGUAGE_AUTO,
   });
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [checkState, setCheckState] = useState<AiCheckState>("idle");
@@ -462,6 +469,11 @@ function AiSection() {
     "idle",
   );
   const [modelsMessage, setModelsMessage] = useState("");
+  // The languages the app can both ask for and recognize, which is the list
+  // Rust holds. Null until it lands, so the picker never shows a guess.
+  const [digestLanguages, setDigestLanguages] = useState<
+    DigestLanguage[] | null
+  >(null);
   // Id of the latest model-list request; anything older that lands late is
   // dropped instead of overwriting the list for the protocol now selected.
   const modelsRequestRef = useRef(0);
@@ -480,6 +492,7 @@ function AiSection() {
     // of component state and the DOM.
     hasGeminiApiKey().then(setHasGeminiKey).catch(console.error);
     hasLocalAiApiKey().then(setHasLocalKey).catch(console.error);
+    getDigestLanguages().then(setDigestLanguages).catch(console.error);
   }, []);
 
   async function save(updated: AiSettings) {
@@ -987,6 +1000,54 @@ function AiSection() {
             Settings saved ✓
           </p>
         )}
+      </div>
+
+      {/* Digest language. Outside the provider config on purpose: the choice is
+          the reader's, and what a model does with it is reported by the Digest
+          rather than predicted here. */}
+      <div className="border border-outline-variant p-5 space-y-3">
+        <p className="text-sm font-headline font-semibold text-on-surface">
+          Digest language
+        </p>
+        <select
+          aria-label="Digest language"
+          value={settings.digestLanguage}
+          onChange={(e) => update({ digestLanguage: e.target.value })}
+          className="w-full ghost-border bg-surface-container-low px-3 py-2 text-xs font-body text-on-surface focus:outline-none focus:ring-1 focus:ring-primary"
+        >
+          <option value={DIGEST_LANGUAGE_AUTO}>
+            Auto — the language today&rsquo;s articles are in
+          </option>
+          {(digestLanguages ?? []).map((l) => (
+            <option key={l.code} value={l.code}>
+              {digestLanguageName(l.code, digestLanguages ?? [])}
+            </option>
+          ))}
+          {/* A saved code the list has not arrived for yet, or one another
+              version of the app wrote, has to read as a language here. Without
+              it the select shows Auto while the setting holds something else. */}
+          {settings.digestLanguage !== DIGEST_LANGUAGE_AUTO &&
+            !(digestLanguages ?? []).some(
+              (l) => l.code === settings.digestLanguage,
+            ) && (
+              <option value={settings.digestLanguage}>
+                {digestLanguageName(
+                  settings.digestLanguage,
+                  digestLanguages ?? [],
+                )}
+              </option>
+            )}
+        </select>
+        <p className="text-ui-small font-body text-on-surface-variant">
+          The Daily Digest only. Key points and the article chat keep answering
+          in the language of the article they work on.
+        </p>
+        <p className="text-ui-small font-body text-on-surface-variant">
+          Which languages a model really answers in is not something an app can
+          know beforehand, so this list is not filtered by model. The Digest
+          asks, asks once more with the request last if it was ignored, and says
+          so in the Digest when a model still refuses.
+        </p>
       </div>
     </section>
   );

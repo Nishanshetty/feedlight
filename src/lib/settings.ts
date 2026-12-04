@@ -1,5 +1,6 @@
 import { Store } from "@tauri-apps/plugin-store";
 import { invoke } from "@tauri-apps/api/core";
+import { DIGEST_LANGUAGE_AUTO } from "./digest-language";
 
 const STORE_PATH = "settings.json";
 let _store: Store | null = null;
@@ -293,6 +294,12 @@ export type AiSettings = {
   localApiUrl: string;
   localModel: string;
   geminiModel: string;
+  /**
+   * Language the Digest answers in: `DIGEST_LANGUAGE_AUTO`, or a code from
+   * `getDigestLanguages()`. Kept in Settings rather than chosen per Digest,
+   * because a reader who reads one language gets to decide it once.
+   */
+  digestLanguage: string;
 };
 
 export const GEMINI_DEFAULT_MODEL = "gemini-3.6-flash";
@@ -304,6 +311,7 @@ const AI_DEFAULTS: AiSettings = {
   localApiUrl: "http://localhost:11434",
   localModel: "llama3.2",
   geminiModel: GEMINI_DEFAULT_MODEL,
+  digestLanguage: DIGEST_LANGUAGE_AUTO,
 };
 
 /**
@@ -384,6 +392,9 @@ export async function getAiSettings(): Promise<AiSettings> {
       AI_DEFAULTS.localModel,
     geminiModel:
       (await store.get<string>("gemini_model")) ?? AI_DEFAULTS.geminiModel,
+    digestLanguage:
+      (await store.get<string>("digest_language"))?.trim() ||
+      AI_DEFAULTS.digestLanguage,
   };
 }
 
@@ -398,6 +409,10 @@ export async function setAiSettings(settings: AiSettings): Promise<void> {
   await store.set(LOCAL_MODEL_KEY, settings.localModel);
   await store.delete(LOCAL_MODEL_KEY_LEGACY);
   await store.set("gemini_model", settings.geminiModel);
+  await store.set(
+    "digest_language",
+    settings.digestLanguage || DIGEST_LANGUAGE_AUTO,
+  );
   await store.save();
 }
 
