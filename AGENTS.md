@@ -14,8 +14,8 @@ decisions (all data local, where secrets live, what runs in Rust).
   (`app.feedlight.dev`), so its data is separate from an installed Feedlight.
 - Before calling work done, these must pass (CI runs the same):
   - `npm test`, `npx tsc --noEmit`, `npm run lint`, `npm run format:check`
-  - `npm run lint:rust` (rustfmt + clippy `-D warnings`) and
-    `cd src-tauri && cargo test --lib`
+  - `npm run lint:rust` (rustfmt + clippy `-D warnings`),
+    `cd src-tauri && cargo test --lib` and `cargo test -p feedlight-mcp`
 - `npm run format` and `cd src-tauri && cargo fmt` fix formatting.
 - Node 22.10 or newer; older versions fail before any test runs.
 
@@ -30,6 +30,11 @@ decisions (all data local, where secrets live, what runs in Rust).
   "Unit tests (cargo)" and "Migration guard" are required by the branch
   ruleset. Renaming one of these jobs blocks every PR until the ruleset is
   updated too, so keep the names or update both together.
+- **`feedlight-mcp` must be built before the app crate.** It's bundled via
+  `externalBin`, and Tauri's build script fails if
+  `src-tauri/binaries/feedlight-mcp-<triple>` is missing. `npm run dev:app` and
+  `tauri build` build it; on a fresh checkout run `npm run build:mcp` before
+  `cargo test` or clippy.
 - **Updates are disabled in dev builds** (`src/lib/updater.ts`). Signing,
   notarization and updater artifacts only happen on tag builds.
 - **Privacy:** the app makes no requests on its own except the daily update

@@ -18,6 +18,10 @@
   services the user configures (AI, TTS, YouTube), the only request the app
   makes on its own is a once-a-day update check to GitHub (`src/lib/updater.ts`),
   which can be turned off in Settings → Updates.
+- AI assistants read the library through `feedlight-mcp`, a separate read-only
+  MCP server binary bundled with the app (stdio, no network listener). Off by
+  default; turning it on in Settings → Integrations asks for consent, since what
+  an assistant reads goes to whatever model it uses.
 - TTS engines: `system` (WebView `speechSynthesis`) and `google` (Google Cloud TTS
   REST, called from Rust with the user's API key).
 - Ollama calls go through Rust (`reqwest`) to avoid WebView CORS/CSP issues — same

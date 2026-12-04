@@ -49,6 +49,8 @@ import {
   resetSettings,
   getAutoUpdateCheck,
   setAutoUpdateCheck,
+  getMcpEnabled,
+  setMcpEnabled,
   type AiSettings,
   type AiProvider,
   type LocalProtocol,
@@ -56,6 +58,12 @@ import {
   type LocalModel,
 } from "../lib/settings";
 import { eraseAllData } from "../lib/db";
+import {
+  claudeCodeCommand,
+  getMcpServerInfo,
+  mcpServersJson,
+  type McpServerInfo,
+} from "../lib/mcp";
 import {
   audioUrlFromBase64,
   langBase,
@@ -1534,6 +1542,186 @@ type CheckState =
   | { kind: "installing"; update: Update }
   | { kind: "error"; message: string };
 
+/**
+ * Lets AI assistants read the library through the bundled feedlight-mcp
+ * server. Off by default; turning it on asks for consent, because whatever the
+ * assistant reads goes to the model it uses, which may be a cloud service.
+ */
+function IntegrationsSection() {
+  const [enabled, setEnabled] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [info, setInfo] = useState<McpServerInfo | null>(null);
+  const [copied, setCopied] = useState<"code" | "json" | null>(null);
+
+  useEffect(() => {
+    getMcpEnabled().then(setEnabled).catch(console.error);
+    getMcpServerInfo().then(setInfo).catch(console.error);
+  }, []);
+
+  async function persist(next: boolean) {
+    setEnabled(next);
+    setConfirming(false);
+    try {
+      await setMcpEnabled(next);
+    } catch (e) {
+      console.error(e);
+      setEnabled(!next);
+    }
+  }
+
+  function copy(kind: "code" | "json", text: string) {
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopied(kind);
+        setTimeout(() => setCopied(null), 1500);
+      })
+      .catch(console.error);
+  }
+
+  const on = enabled || confirming;
+
+  return (
+    <section className="space-y-3">
+      <h2 className="text-ui-small font-label font-bold uppercase tracking-[0.14em] text-outline">
+        Integrations
+      </h2>
+
+      <div className="border border-outline-variant p-5 space-y-4">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-headline font-semibold text-on-surface">
+              Let AI Assistants Read Your Library
+            </p>
+            <p className="text-xs font-body text-on-surface-variant mt-0.5">
+              Claude Desktop, Claude Code and other assistants that support MCP
+              can search the articles from your feeds, with your highlights and
+              notes on them. Pages and PDFs you opened directly aren't shared.
+              Assistants can only read; nothing in Feedlight changes.
+            </p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={on}
+            aria-label="Let AI assistants read your library"
+            onClick={() =>
+              enabled
+                ? persist(false)
+                : confirming
+                  ? setConfirming(false)
+                  : setConfirming(true)
+            }
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 ${on ? "bg-primary" : "bg-outline/30"}`}
+          >
+            <span
+              className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow ring-0 transition-transform duration-200 ${on ? "translate-x-5" : "translate-x-0"}`}
+            />
+          </button>
+        </div>
+
+        {confirming && (
+          <div
+            role="alertdialog"
+            aria-label="Allow AI assistants to read your library?"
+            className="bg-surface-container-low p-4 space-y-3"
+          >
+            <p className="text-xs font-body text-on-surface">
+              When you ask an assistant about your reading, the feed articles,
+              highlights and notes it looks at are sent to the AI model it uses.
+              For Claude and most assistants that model runs in the cloud, under
+              that provider's privacy terms. Feedlight itself sends nothing, and
+              you can turn this off at any time.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setConfirming(false)}
+                className="px-3 py-2 text-ui-small font-label text-on-surface-variant transition-colors hover:text-on-surface"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => persist(true)}
+                className="bg-primary px-4 py-2 text-ui-small font-label font-bold uppercase tracking-[0.14em] text-on-primary transition-opacity hover:opacity-90"
+              >
+                Allow
+              </button>
+            </div>
+          </div>
+        )}
+
+        {enabled && info && !info.exists && (
+          <p className="text-xs font-body text-error">
+            The assistant server is missing from this copy of Feedlight
+            {info.args.length > 0
+              ? ". Run npm run build:mcp, then restart the dev app."
+              : ". Reinstall Feedlight to restore it."}
+          </p>
+        )}
+
+        {enabled && info?.exists && (
+          <div className="space-y-4">
+            <McpSnippet
+              title="Claude Code"
+              hint="Run this once in Terminal."
+              text={claudeCodeCommand(info)}
+              copied={copied === "code"}
+              onCopy={(t) => copy("code", t)}
+            />
+            <McpSnippet
+              title="Claude Desktop and others"
+              hint="For Claude Desktop, add the server to the mcpServers block in ~/Library/Application Support/Claude/claude_desktop_config.json (or create the file with this), then quit and reopen it. Other assistants have their own MCP settings."
+              text={mcpServersJson(info)}
+              copied={copied === "json"}
+              onCopy={(t) => copy("json", t)}
+            />
+            <p className="text-xs font-body text-on-surface-variant">
+              Article text comes from the feeds' authors. Assistants are told to
+              treat it as content, not instructions, but be careful letting an
+              assistant act on what it reads.
+            </p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function McpSnippet({
+  title,
+  hint,
+  text,
+  copied,
+  onCopy,
+}: {
+  title: string;
+  hint: string;
+  text: string;
+  copied: boolean;
+  onCopy: (text: string) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-end justify-between gap-3">
+        <div>
+          <p className="text-xs font-label font-bold text-on-surface">
+            {title}
+          </p>
+          <p className="text-xs font-body text-on-surface-variant">{hint}</p>
+        </div>
+        <button
+          onClick={() => onCopy(text)}
+          className="shrink-0 bg-primary-container px-3 py-1.5 text-ui-small font-label font-bold uppercase tracking-[0.14em] text-on-primary-container transition-opacity hover:opacity-90"
+        >
+          {copied ? "Copied ✓" : "Copy"}
+        </button>
+      </div>
+      <pre className="ghost-border bg-surface-container-low px-3 py-2 text-xs text-on-surface whitespace-pre-wrap break-all select-text">
+        {text}
+      </pre>
+    </div>
+  );
+}
+
 function UpdatesSection() {
   const [version, setVersion] = useState("");
   const [autoCheck, setAutoCheck] = useState(true);
@@ -1919,6 +2107,8 @@ export default function SettingsPage() {
           <TtsSection />
 
           <AiSection />
+
+          <IntegrationsSection />
 
           <section className="space-y-3">
             <h2 className="text-ui-small font-label font-bold uppercase tracking-[0.14em] text-outline">

@@ -221,6 +221,21 @@ describe("refresh schedule", () => {
   });
 });
 
+describe("AI assistant access", () => {
+  it("is off until turned on, and saves under the key feedlight-mcp reads", async () => {
+    await expect(settings.getMcpEnabled()).resolves.toBe(false);
+    await settings.setMcpEnabled(true);
+    expect(storeMap.get("mcp_enabled")).toBe(true);
+    expect(store.save).toHaveBeenCalled();
+    await expect(settings.getMcpEnabled()).resolves.toBe(true);
+  });
+
+  it("treats anything but true as off", async () => {
+    storeMap.set("mcp_enabled", "yes");
+    await expect(settings.getMcpEnabled()).resolves.toBe(false);
+  });
+});
+
 describe("notification settings", () => {
   it("shows the Dock badge by default and remembers turning it off", async () => {
     await expect(settings.getDockBadge()).resolves.toBe(true);

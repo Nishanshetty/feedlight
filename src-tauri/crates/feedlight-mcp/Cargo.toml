@@ -1,0 +1,15 @@
+[package]
+name = "feedlight-mcp"
+version = "0.3.3"
+description = "Read-only MCP server that lets AI assistants read your Feedlight library."
+authors = ["Nishan Shetty"]
+edition = "2021"
+publish = false
+
+[dependencies]
+rmcp = { version = "3.12", default-features = false, features = ["macros", "server", "transport-io"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+scraper = "0.23"

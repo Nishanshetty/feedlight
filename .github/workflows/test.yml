@@ -126,10 +126,19 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-cargo-test-${{ hashFiles('src-tauri/Cargo.lock') }}
 
+      # The app's build script requires the bundled feedlight-mcp binary
+      # (bundle.externalBin) to exist, so build it before the app crate.
+      - name: Build feedlight-mcp
+        run: scripts/build-mcp.sh
+
       - name: Lint (clippy)
         working-directory: src-tauri
-        run: cargo clippy --lib --all-targets -- -D warnings
+        run: |
+          cargo clippy --lib --all-targets -- -D warnings
+          cargo clippy -p feedlight-mcp --all-targets -- -D warnings
 
       - name: Run tests
         working-directory: src-tauri
-        run: cargo test --lib
+        run: |
+          cargo test --lib
+          cargo test -p feedlight-mcp
