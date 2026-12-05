@@ -25,6 +25,9 @@ const LAUNCH_MIN_GAP_SECS: i64 = 5 * 60;
 /// wait this long before trying again instead of waiting a whole interval.
 const FAILED_RETRY_SECS: i64 = 5 * 60;
 const MAX_CONCURRENT_FETCHES: usize = 6;
+/// How long to wait for a feed's https:// address before falling back to
+/// http://, so sites without HTTPS can't slow a refresh much.
+const HTTPS_TRY_TIMEOUT_SECS: u64 = 10;
 /// The crawler reads columns added by migration 7. Migrations are applied when
 /// the frontend opens the database, so the crawler waits until this version.
 const REQUIRED_SCHEMA_VERSION: i64 = 7;
@@ -493,10 +496,71 @@ struct FeedToFetch {
     validators: Validators,
 }
 
+// ─── Upgrading http:// feeds to HTTPS ────────────────────────────────────────
+//
+// Feeds added with an http:// address travel unencrypted, so anyone on the same
+// network could change them. On refresh, an http:// feed is first tried over
+// https:// (once per launch); if that returns a valid feed, the feed's address
+// is switched in place, keeping its id and everything attached to it.
+
+/// Feeds whose https:// address was already tried since launch.
+static HTTPS_TRIED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The https:// form of an http:// address on the default port, or `None`.
+fn https_variant(url: &str) -> Option<String> {
+    let mut parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "http" || parsed.port().is_some() {
+        return None;
+    }
+    parsed.set_scheme("https").ok()?;
+    Some(parsed.to_string())
+}
+
+/// True the first time it's called for a feed since launch.
+fn first_https_attempt(feed_id: &str) -> bool {
+    HTTPS_TRIED
+        .lock()
+        .map(|mut tried| tried.insert(feed_id.to_string()))
+        .unwrap_or(false)
+}
+
+/// Switches a feed to its https:// address. Returns false, changing nothing,
+/// when another feed already has that address (the user follows both).
+async fn upgrade_feed_url(
+    pool: &SqlitePool,
+    feed_id: &str,
+    https_url: &str,
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
+        "UPDATE feeds SET url = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM feeds WHERE url = ?)",
+    )
+    .bind(https_url)
+    .bind(feed_id)
+    .bind(https_url)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
     let client = Client::builder()
         .user_agent("Mozilla/5.0 (compatible; Feedlight/0.1)")
         .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    // For trying http:// feeds over https://. It refuses redirects back to
+    // http://, so a site that bounces HTTPS to plain HTTP doesn't count.
+    let https_client = Client::builder()
+        .user_agent("Mozilla/5.0 (compatible; Feedlight/0.1)")
+        .timeout(Duration::from_secs(HTTPS_TRY_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.url().scheme() == "https" && attempt.previous().len() < 10 {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -530,16 +594,26 @@ async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
     let mut fetches = JoinSet::new();
     for feed in feeds {
         let client = client.clone();
+        let https_client = https_client.clone();
         let permits = permits.clone();
         fetches.spawn(async move {
             let _permit = permits.acquire_owned().await;
+            // Try https:// first; keep it only if it returns a valid feed.
+            if let Some(https_url) =
+                https_variant(&feed.url).filter(|_| first_https_attempt(&feed.id))
+            {
+                if let Ok(outcome) = fetch_items(&https_client, &https_url, &feed.validators).await
+                {
+                    return (feed, Ok(outcome), Some(https_url));
+                }
+            }
             let outcome = fetch_items(&client, &feed.url, &feed.validators).await;
-            (feed, outcome)
+            (feed, outcome, None)
         });
     }
 
     while let Some(joined) = fetches.join_next().await {
-        let Ok((feed, outcome)) = joined else {
+        let Ok((feed, outcome, https_url)) = joined else {
             feeds_failed += 1;
             continue;
         };
@@ -568,6 +642,15 @@ async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
                 // Best-effort; outside the refresh transaction.
                 if let Err(e) = prune_feed(pool, &feed.id, now).await {
                     eprintln!("Prune failed for {}: {e}", feed.url);
+                }
+                if let Some(https_url) = https_url {
+                    match upgrade_feed_url(pool, &feed.id, &https_url).await {
+                        Ok(true) => eprintln!("Upgraded {} to {https_url}", feed.url),
+                        Ok(false) => {
+                            eprintln!("Kept {}: another feed already uses {https_url}", feed.url)
+                        }
+                        Err(e) => eprintln!("Couldn't upgrade {}: {e}", feed.url),
+                    }
                 }
             }
             Err(e) => {
@@ -993,6 +1076,75 @@ mod tests {
             .await
             .unwrap();
         pool
+    }
+
+    #[test]
+    fn https_variant_only_upgrades_plain_http_on_the_default_port() {
+        assert_eq!(
+            https_variant("http://paulgraham.com/rss.html").as_deref(),
+            Some("https://paulgraham.com/rss.html")
+        );
+        assert_eq!(
+            https_variant("http://example.com/feed?format=rss").as_deref(),
+            Some("https://example.com/feed?format=rss")
+        );
+        assert_eq!(
+            https_variant("http://example.com:80/feed").as_deref(),
+            Some("https://example.com/feed"),
+            "port 80 is the default, so it's dropped"
+        );
+        assert_eq!(https_variant("http://example.com:8080/feed"), None);
+        assert_eq!(https_variant("https://example.com/feed"), None);
+        assert_eq!(https_variant("feedlight://saved"), None);
+        assert_eq!(https_variant("not a url"), None);
+    }
+
+    #[test]
+    fn https_is_tried_once_per_feed_per_launch() {
+        assert!(first_https_attempt("once-test-a"));
+        assert!(!first_https_attempt("once-test-a"));
+        assert!(first_https_attempt("once-test-b"));
+    }
+
+    #[tokio::test]
+    async fn upgrading_keeps_the_feed_and_its_articles() {
+        let pool = test_db().await;
+        sqlx::raw_sql(
+            "INSERT INTO feeds (id, url) VALUES ('old', 'http://old.example/feed');
+             INSERT INTO feed_items (id, feed_id, guid) VALUES ('i1', 'old', 'g1');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(upgrade_feed_url(&pool, "old", "https://old.example/feed")
+            .await
+            .unwrap());
+        let row = sqlx::query("SELECT url FROM feeds WHERE id = 'old'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<String, _>("url"), "https://old.example/feed");
+        assert_eq!(item_count(&pool).await, 1, "articles stay with the feed");
+    }
+
+    #[tokio::test]
+    async fn upgrading_skips_an_address_another_feed_already_has() {
+        let pool = test_db().await;
+        // f1 (from test_db) already is https://example.com/feed.
+        sqlx::query("INSERT INTO feeds (id, url) VALUES ('dup', 'http://example.com/feed')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert!(!upgrade_feed_url(&pool, "dup", "https://example.com/feed")
+            .await
+            .unwrap());
+        let row = sqlx::query("SELECT url FROM feeds WHERE id = 'dup'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<String, _>("url"), "http://example.com/feed");
     }
 
     async fn item_count(pool: &SqlitePool) -> i64 {
