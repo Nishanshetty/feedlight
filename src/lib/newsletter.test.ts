@@ -171,6 +171,17 @@ describe("buildIssueMarkdown", () => {
     );
   });
 
+  it("escapes backslashes so a title can't break its own link", () => {
+    const md = buildIssueMarkdown(
+      issue,
+      [pick({ title: "Paths like C:\\Users\\" })],
+      { footer: false },
+    );
+    expect(md).toContain(
+      "### [Paths like C:\\\\Users\\\\](https://example.com/a)",
+    );
+  });
+
   it("falls back when the title or issue title is empty", () => {
     const md = buildIssueMarkdown(
       { title: " ", intro: "" },

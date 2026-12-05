@@ -143,11 +143,15 @@ function pickBlock(p: IssuePick): string[] {
   return block;
 }
 
-/** "[Title](link) · Source", without a link when there's no web address. */
+/**
+ * "[Title](link) · Source", without a link when there's no web address.
+ * Backslashes and brackets in the title are escaped so they can't end the
+ * link text early.
+ */
 function heading(p: IssuePick): string {
   const title = inline(p.title ?? "") || "Untitled";
   const linked = isWebLink(p.link)
-    ? `[${title.replace(/([[\]])/g, "\\$1")}](${p.link})`
+    ? `[${title.replace(/([\\[\]])/g, "\\$1")}](${p.link})`
     : title;
   const source = inline(p.source ?? "");
   return source ? `${linked} · ${source}` : linked;
