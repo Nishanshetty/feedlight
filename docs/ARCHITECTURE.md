@@ -176,7 +176,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | `feed` | `fetch_feed`, `resolve_youtube_handle` | RSS/Atom fetch + autodiscovery; YouTube `@handle` → channel |
 | `extract` | `fetch_article_html`, `fetch_image_base64` | Fetch raw HTML for Readability; inline images past CSP |
 | `tts` | `synthesize_speech`, `list_tts_voices` | Google Cloud TTS (REST, user API key) |
-| `ai` | `list_local_models`, `check_gemini`, `chat_article`, `suggest_questions`, `key_takeaways`, `generate_digest`, `generate_discover_queries` | Prompts in `ai/mod.rs`; transport per backend (`ai/ollama.rs`, `ai/openai.rs`, `ai/gemini.rs`) behind `ai/provider.rs`. `provider::context_tokens` looks up the model's context window once per launch (Ollama `/api/show`, llama.cpp `n_ctx`); every Ollama request sends it as `num_ctx` |
+| `ai` | `list_local_models`, `check_gemini`, `chat_article`, `suggest_questions`, `key_takeaways`, `generate_digest`, `generate_discover_queries`, `digest_languages` | Prompts in `ai/mod.rs`; transport per backend (`ai/ollama.rs`, `ai/openai.rs`, `ai/gemini.rs`) behind `ai/provider.rs`. `provider::context_tokens` looks up the model's context window once per launch (Ollama `/api/show`, llama.cpp `n_ctx`); every Ollama request sends it as `num_ctx`. `ai/language.rs` holds the languages the Digest can be asked for and recognizes in the answer |
 | `mcp` | `mcp_server_info` | Path and arguments of the bundled `feedlight-mcp` binary, for the setup snippets in Settings → Integrations |
 | `video` | `open_video_window` | Open a YouTube watch page top-level in its own window |
 | `export` | `sync_note`, `find_note` | Create/update one Obsidian note per article. Rewrites only Feedlight's frontmatter keys and the text between `<!-- feedlight:start/end -->`; finds notes again by `feedlight_id`; never deletes |
@@ -260,6 +260,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 |------|----------------|
 | [db.ts](../src/lib/db.ts) | All SQLite queries (timeline, item state, feeds, highlights, saved, takeaways cache, analytics, digest) |
 | [settings.ts](../src/lib/settings.ts) | Preferences (store) + secrets (keychain) accessors |
+| [digest-language.ts](../src/lib/digest-language.ts) | Digest language picker list (`digest_languages`), language names, and the note the Digest shows when a model answered in another language |
 | [analytics.ts](../src/lib/analytics.ts) | Classifies feeds (noisy / ignored / dead) for the dashboard |
 | [opml.ts](../src/lib/opml.ts) | OPML import/export (client-side XML) |
 | [theme.ts](../src/lib/theme.ts) | App light/dark/system theme |
@@ -325,6 +326,7 @@ Two stores, by sensitivity:
   [src/lib/settings.ts](../src/lib/settings.ts): `tts_engine` (`system` | `google`),
   `tts_voice`, `tts_voice_lang`, `app_theme`, `obsidian_vault_path`, `ai_enabled`,
   `ai_provider`, `ai_local_protocol`, `local_api_url`, `local_model`, `gemini_model`,
+  `digest_language`,
   `mcp_enabled` (also read by `feedlight-mcp`). (Four
   of these were `ollama_*` while the Local provider could only mean Ollama: `ollama_enabled`,
   `ollama_url`, `ollama_model`, and the `ai_provider` value `ollama`. Each is read from its
@@ -349,3 +351,17 @@ field only when that protocol is selected. Ollama's own API has no notion of a k
 the keychain unused until it is selected again.
 Choosing **Gemini** sends article text to Google's API under the user's own
 key — the trade-off is stated in the Settings panel.
+
+Key points, the article chat and the Discover queries answer in the language of
+the article they work on. The **Daily Digest** answers in the language the reader
+picks in Settings (`digest_language`): `auto` (the default) takes the majority
+language of the day's articles and falls back to the app's own language, and any
+other value is a code from `ai::digest_languages`. Rust adds the ask to the digest
+prompt and then looks at the answer:
+[ai/language.rs](../src-tauri/src/commands/ai/language.rs) recognizes a language by
+its function words or its script, retries once with the
+ask placed after the articles when the first answer ignored it, and reports both
+languages so [DigestView](../src/components/DigestView.tsx) can say what happened
+instead of switching languages without a word. The offered list is exactly what
+the app can both name and recognize afterwards; it is not filtered by model,
+because which language a model really answers in only shows in its answer.

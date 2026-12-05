@@ -59,6 +59,7 @@ describe("aiConfig", () => {
     localApiUrl: "http://localhost:11434",
     localModel: "llama3.2",
     geminiModel: "gemini-3.6-flash",
+    digestLanguage: "auto",
   };
 
   it("sends the protocol to the local provider so it picks a transport", () => {
@@ -124,6 +125,7 @@ describe("setAiSettings", () => {
       localApiUrl: "http://192.168.0.109:8080/v1",
       localModel: "qwen3.8-flash",
       geminiModel: "gemini-3.6-flash",
+      digestLanguage: "auto",
     });
 
     await expect(settings.getAiSettings()).resolves.toMatchObject({
@@ -139,6 +141,33 @@ describe("setAiSettings", () => {
     await expect(settings.getAiSettings()).resolves.toMatchObject({
       provider: "local",
       localProtocol: "ollama",
+    });
+  });
+
+  it("defaults the digest language to auto for a settings file written before it existed", async () => {
+    await expect(settings.getAiSettings()).resolves.toMatchObject({
+      digestLanguage: "auto",
+    });
+    // Reading alone must not write.
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it("keeps a chosen digest language across a restart", async () => {
+    await settings.setAiSettings({
+      ...(await settings.getAiSettings()),
+      digestLanguage: "de",
+    });
+
+    await expect(settings.getAiSettings()).resolves.toMatchObject({
+      digestLanguage: "de",
+    });
+  });
+
+  it("treats a blank digest language as auto rather than asking for nothing", async () => {
+    storeMap.set("digest_language", "   ");
+
+    await expect(settings.getAiSettings()).resolves.toMatchObject({
+      digestLanguage: "auto",
     });
   });
 
