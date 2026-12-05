@@ -192,6 +192,12 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
     It waits for schema version 7, since the frontend applies migrations.
   - **Fetching:** up to 6 feeds at once, with `If-None-Match` / `If-Modified-Since`
     (a 304 only updates `last_fetched_at`). Failures go to `feeds.last_error`.
+  - **HTTPS upgrade:** an `http://` feed is first tried at its `https://` address,
+    once per launch per feed (`HTTPS_TRIED`), with a 10 s timeout and a client that
+    refuses redirects back to `http://`. If that returns a valid feed (or a 304),
+    `upgrade_feed_url` switches `feeds.url` in place, keeping the feed id and its
+    items, stars and highlights. It's skipped if another feed already has that
+    address. Otherwise the feed is fetched over `http://` as before.
   - **Storing:** one transaction per feed; only the items pruning would keep are
     inserted (`items_to_keep`), then prunes (keeps newest N / drops > max age, but
     never starred or highlighted).
