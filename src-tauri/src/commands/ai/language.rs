@@ -60,9 +60,10 @@ const LANGUAGES: &[Language] = &[
         code: "en",
         name: "English",
         native: "English",
+        // No `of`/`to`/`in`/`is`/`was`: those are also ordinary Dutch and
+        // German words, so they scored English on Germanic neighbour texts.
         markers: &[
-            "the", "and", "of", "to", "in", "is", "for", "with", "that", "was", "are", "from",
-            "this", "their", "would", "which", "have",
+            "the", "and", "with", "that", "are", "from", "this", "their", "would", "which", "have",
         ],
         script: None,
     },
@@ -82,7 +83,7 @@ const LANGUAGES: &[Language] = &[
         native: "Français",
         markers: &[
             "le", "les", "des", "et", "dans", "pour", "qui", "avec", "une", "est", "sur", "que",
-            "plus", "comme", "cette", "leur", "entre",
+            "plus", "comme", "cette", "leur",
         ],
         script: None,
     },
@@ -90,9 +91,10 @@ const LANGUAGES: &[Language] = &[
         code: "es",
         name: "Spanish",
         native: "Español",
+        // No `por`/`para`/`con`/`como`/`entre`/`una`: Portuguese and Italian use
+        // the same words, so they scored Spanish on neighbour texts.
         markers: &[
-            "el", "los", "del", "por", "para", "con", "una", "como", "más", "pero", "está",
-            "también", "sino", "entre",
+            "el", "los", "del", "más", "pero", "está", "también", "sino", "así", "están",
         ],
         script: None,
     },
@@ -102,7 +104,7 @@ const LANGUAGES: &[Language] = &[
         native: "Italiano",
         markers: &[
             "il", "che", "di", "per", "non", "sono", "questo", "anche", "quale", "come", "molto",
-            "nella",
+            "nella", "però", "già", "degli", "della",
         ],
         script: None,
     },
@@ -110,9 +112,10 @@ const LANGUAGES: &[Language] = &[
         code: "pt",
         name: "Portuguese",
         native: "Português",
+        // No `como`/`entre`: Spanish and French use the same words.
         markers: &[
-            "não", "é", "uma", "como", "mais", "seu", "sua", "esse", "quando", "também", "muito",
-            "entre",
+            "não", "é", "uma", "mais", "seu", "sua", "esse", "quando", "também", "muito", "você",
+            "são", "estão", "isso", "essa", "então", "porque",
         ],
         script: None,
     },
@@ -122,7 +125,7 @@ const LANGUAGES: &[Language] = &[
         native: "Nederlands",
         markers: &[
             "het", "een", "van", "op", "met", "voor", "dat", "niet", "aan", "wordt", "ook", "zich",
-            "tussen", "elke",
+            "tussen", "elke", "zijn", "heeft", "geen",
         ],
         script: None,
     },
@@ -130,8 +133,9 @@ const LANGUAGES: &[Language] = &[
         code: "sv",
         name: "Swedish",
         native: "Svenska",
+        // No `det`/`som`/`mellan`/`kan`: Danish writes them the same way.
         markers: &[
-            "och", "att", "det", "som", "är", "av", "till", "inte", "mellan", "varje", "kan", "ska",
+            "och", "att", "är", "av", "till", "inte", "varje", "sina", "också", "ska",
         ],
         script: None,
     },
@@ -139,8 +143,10 @@ const LANGUAGES: &[Language] = &[
         code: "da",
         name: "Danish",
         native: "Dansk",
+        // No `der`/`mellan`/`kan`: German writes `der`, Swedish writes the other
+        // two the same way.
         markers: &[
-            "og", "at", "der", "ikke", "også", "mellem", "når", "hver", "kan", "skal", "gennem",
+            "og", "at", "ikke", "også", "når", "hver", "skal", "gennem", "ved", "af",
         ],
         script: None,
     },
@@ -231,6 +237,10 @@ const MIN_LETTERS: usize = 4;
 const MIN_SCRIPT_PERCENT: usize = 20;
 /// A word match needs this many hits before it names a language.
 const MIN_MARKER_HITS: usize = 2;
+/// The winner needs this many more hits than the runner-up. Rejecting only
+/// exact ties let a lead of one over a close neighbour pass, which is how a
+/// Portuguese text used to come back as Spanish.
+const MIN_MARGIN: usize = 2;
 
 /// One entry of the picker in Settings: a code and the name the prompt uses.
 #[derive(Serialize)]
@@ -317,9 +327,11 @@ pub fn resolve(
     app_language.and_then(find)
 }
 
-/// Which language this text is in, or `None` when it is too short or too mixed
-/// to say. A tie is answered as unknown on purpose: a digest window of several
-/// languages is the normal case here, not an edge case.
+/// Which language this text is in, or `None` when it is too short, too mixed or
+/// too close a call to say. A tie *and* a narrow lead over the runner-up are
+/// answered as unknown on purpose: a digest window of several languages is the
+/// normal case here, not an edge case, and a wrong confident answer is worse
+/// than silence.
 pub fn language_of(text: &str) -> Option<&'static Language> {
     let letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
     if letters.len() < MIN_LETTERS {
@@ -355,7 +367,7 @@ pub fn language_of(text: &str) -> Option<&'static Language> {
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let (code, best) = ranked.first().copied()?;
     let runner_up = ranked.get(1).map(|(_, count)| *count).unwrap_or(0);
-    if best < MIN_MARKER_HITS || best == runner_up {
+    if best < MIN_MARKER_HITS || best - runner_up < MIN_MARGIN {
         return None;
     }
     find(code)
@@ -554,5 +566,135 @@ mod tests {
             "- The rate rose again and the price fell."
         ));
         assert!(answer_matches(find("de").unwrap(), "- "));
+    }
+
+    #[test]
+    fn no_marker_word_belongs_to_two_languages() {
+        // The bug this guards: `por`/`para`/`como`/`entre` scored Spanish on
+        // Portuguese texts, `in`/`is`/`of`/`was` scored English on Dutch. A word
+        // two offered languages spell the same cannot tell them apart.
+        let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+        for language in LANGUAGES {
+            for word in language.markers {
+                if let Some(other) = seen.insert(word, language.code) {
+                    panic!(
+                        "'{word}' is a marker for both {other} and {}",
+                        language.code
+                    );
+                }
+            }
+        }
+    }
+
+    /// One realistic digest per offered language, in the shape the app really
+    /// sends and shows: a few bullet lines of news prose. Every language must be
+    /// recognised from its own digest, or the Auto path asks for the wrong
+    /// language and the explicit path reports a mismatch that never happened.
+    #[test]
+    fn every_offered_language_is_recognized_from_a_realistic_digest() {
+        let digests: [(&str, &str); 16] = [
+            (
+                "en",
+                "- The council approved the budget on Tuesday, and the measure will cut fares from spring.\n- Rents in the capital kept rising, with the mayor blaming a shortage of homes.\n- The national railway announced fewer night trains after the strike.",
+            ),
+            (
+                "de",
+                "- Der Bundesregierung einigte sich auf ein gemeinsames Budget, und die Opposition kritisiert es.\n- Die Mieten in München steigen weiter, die Stadt spricht von einer Wohnungskrise.\n- Die Bahn meldet weniger Nachtzüge nach dem Streik.",
+            ),
+            (
+                "fr",
+                "- Le gouvernement a adopté son budget mardi, et la mesure doit baisser les tarifs.\n- Les loyers continuent de monter à Paris, la mairie parle d'une crise du logement.\n- La SNCF annonce moins de trains de nuit après la grève.",
+            ),
+            (
+                "es",
+                "- El gobierno aprobó su presupuesto el martes, y la medida debe bajar las tarifas.\n- Los alquileres siguen subiendo en Madrid, el ayuntamiento habla de una crisis de vivienda.\n- Renfe anuncia menos trenes nocturnos tras la huelga.",
+            ),
+            (
+                "pt",
+                "- O governo aprovou o seu orçamento na terça-feira e disse que as tarifas não vão subir.\n- As rendas continuam a subir no Porto, e a câmara fala numa crise de habitação.\n- A CP anuncia menos comboios noturnos, porque a greve também afectou a rede.",
+            ),
+            (
+                "it",
+                "- Il governo ha approvato il bilancio martedì e la misura deve ridurre le tariffe.\n- Gli affitti continuano a salire a Roma, il comune parla di una crisi abitativa.\n- Trenitalia annuncia meno treni notturni dopo lo sciopero.",
+            ),
+            (
+                "nl",
+                "- De regering stemde in met de begroting op dinsdag; de maatregel wordt een daling van de tarieven.\n- De huizenprijzen stijgen verder in Amsterdam, de gemeente zegt dat er geen woningmarkt is.\n- De NS meldt ook minder nachttreinen na de staking.",
+            ),
+            (
+                "sv",
+                "- Regeringen antog budgetten på tisdagen, och åtgärden ska sänka taxorna för att hyrorna är för höga.\n- Hyrorna fortsätter stiga i Stockholm, och staden säger att det inte är nog med bostäder.\n- SJ meddelar också färre nattåg efter strejken.",
+            ),
+            (
+                "da",
+                "- Regeringen vedtog budgetten tirsdag, og tiltaget skal sænke taxauerne.\n- Lejen fortsætter med at stige i København, og kommunen siger, at der ikke er nok boliger.\n- DSB meddeler også færre nattoge efter strejken.",
+            ),
+            (
+                "pl",
+                "- Rząd przyjął budżet w wtorek i ogłosił, że taryfy mają się obniżyć.\n- Czynsze w Warszawie dalej rosną, miasto mówi, że to kryzys mieszkaniowy.\n- PKP ogłasza mniej pociągów nocnych po strajku.",
+            ),
+            (
+                "tr",
+                "- Hükümet bütçeyi Salı günü onayladı ve önlem ücretleri için daha düşük olacak.\n- Kiralar İstanbul'da her ay artıyor, belediye konut krizinden söz ediyor.\n- TCDD grevin ardından daha az gece treni duyurdu.",
+            ),
+            (
+                "ru",
+                "- Правительство утвердило бюджет во вторник, и мера, которая должна снизить тарифы, вызвала споры.\n- Аренда в Москве продолжает дорожать, и это, по словам города, кризис.\n- РЖД объявляет, что ночных поездов станет меньше после забастовки.",
+            ),
+            (
+                "zh",
+                "- 政府于周二批准预算，该措施将降低票价。\n- 首都租金继续上涨，市政府称存在住房危机。\n- 铁路公司在罢工后宣布减少夜班列车。",
+            ),
+            (
+                "ja",
+                "- 政府は火曜日に予算を承認し、この措置は運賃を下げる見込みだ。\n- 首都の賃料は上昇を続け、市は住宅危機を指摘した。\n- 鉄道会社はストライキ後に夜行列車を減らすと発表した。",
+            ),
+            (
+                "ko",
+                "- 정부는 화요일에 예산을 승인했고 이 조치는 요금을 낮출 전망이다.\n- 수도 임대료는 계속 오르고 있으며 시장은 주택 위기를 지적했다.\n- 철도 회사는 파업 후 심야 열차를 줄인다고 밝혔다.",
+            ),
+            (
+                "el",
+                "- Η κυβέρνηση ενέκρινε τον προϋπολογισμό την Τρίτη και το μέτρο θα μειώσει τα τιμολόγια.\n- Τα ενοίκια συνεχίζουν να αυξάνονται στην Αθήνα, ο δήμος μιλά για κρίση στέγασης.\n- Ο ΟΣΕ ανακοίνωσε λιγότερα νυχτερινά τρένα μετά την απεργία.",
+            ),
+        ];
+        for (code, digest) in digests {
+            assert_eq!(
+                language_of(digest).map(|l| l.code),
+                Some(code),
+                "a realistic {code} digest was not read as {code}"
+            );
+        }
+    }
+
+    /// A correct answer in a language the old marker lists misread must not be
+    /// reported as a mismatch: that is what triggered the silent second model
+    /// call and the false note.
+    #[test]
+    fn a_correct_answer_in_the_previously_misread_languages_is_not_a_mismatch() {
+        for (code, digest) in [
+            ("pt", digests_pt()),
+            ("it", digests_it()),
+            ("nl", digests_nl()),
+            ("da", digests_da()),
+        ] {
+            assert!(
+                answer_matches(find(code).unwrap(), digest),
+                "a correct {code} answer was reported as a mismatch"
+            );
+        }
+    }
+
+    fn digests_pt() -> &'static str {
+        "- O governo aprovou o seu orçamento e disse que as tarifas não vão subir."
+    }
+    fn digests_it() -> &'static str {
+        "- Il governo ha approvato il bilancio e la misura deve ridurre le tariffe."
+    }
+    fn digests_nl() -> &'static str {
+        "- De regering stemde in met de begroting en de maatregel wordt goedkoper."
+    }
+    fn digests_da() -> &'static str {
+        "- Regeringen vedtog budgetten, og tiltaget skal sænke taxauerne."
     }
 }

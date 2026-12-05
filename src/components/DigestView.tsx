@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { get24hItems } from "../lib/db";
 import {
   DIGEST_LANGUAGE_AUTO,
@@ -28,9 +29,19 @@ type State =
 
 export default function DigestView() {
   const [state, setState] = useState<State>({ kind: "idle" });
+  // Set when Rust announces that the first answer came back in the wrong
+  // language and the model is asked once more, so the second call does not
+  // sit behind the same loading state as if it were a hang.
+  const [retrying, setRetrying] = useState<string | null>(null);
 
   async function generate() {
     setState({ kind: "loading" });
+    setRetrying(null);
+    // Listening before invoking keeps the announcement from being missed.
+    const unlisten = await listen<{ asked: string; asked_name: string }>(
+      "feedlight://digest-retry",
+      (event) => setRetrying(`Retrying in ${event.payload.asked_name}…`),
+    );
     try {
       const [settings, raw] = await Promise.all([
         getAiSettings(),
@@ -110,6 +121,8 @@ export default function DigestView() {
       });
     } catch (err) {
       setState({ kind: "error", message: String(err) });
+    } finally {
+      unlisten();
     }
   }
 
@@ -176,7 +189,7 @@ export default function DigestView() {
       {state.kind === "loading" && (
         <div className="flex flex-col items-center justify-center py-24 gap-3">
           <p className="text-ui-small font-label text-outline uppercase tracking-[0.14em] animate-pulse">
-            Synthesising…
+            {retrying ?? "Synthesising…"}
           </p>
         </div>
       )}

@@ -11,6 +11,7 @@ mod provider;
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
+use tauri::{AppHandle, Emitter};
 
 pub use language::LanguageInfo;
 pub use provider::{AiConfig, ChatMessage, LocalModel, LocalProtocol};
@@ -35,6 +36,16 @@ pub struct DigestResult {
     /// `false` only when the two differ and the retry did not fix it, which is
     /// what makes the Digest say so instead of quietly switching languages.
     pub language_matched: bool,
+}
+
+/// Emitted right before the digest is asked for a second time, so the UI can
+/// say "retrying in German…" instead of leaving the same loading state up for
+/// twice as long. Carries the code and the English name of the language being
+/// retried for.
+#[derive(Clone, Serialize)]
+pub struct DigestRetryEvent {
+    pub asked: String,
+    pub asked_name: String,
 }
 
 /// Languages the digest can be asked for, for the picker in Settings. Every
@@ -237,6 +248,7 @@ pub async fn key_takeaways(
 
 #[tauri::command]
 pub async fn generate_digest(
+    app: AppHandle,
     config: AiConfig,
     articles: Vec<DigestArticle>,
     // What the reader picked in Settings: "auto" or a language code. Absent
@@ -289,16 +301,28 @@ pub async fn generate_digest(
     let evidence: Vec<&str> = snippets.iter().map(String::as_str).collect();
     let asked = language::resolve(language.as_deref(), &evidence, app_language.as_deref());
 
-    let first = provider::complete(&config, digest_prompt(&sections, asked, false), 180).await?;
+    let first = provider::complete(&config, digest_prompt(&sections, asked, None), 180).await?;
     let (overall_summary, matched) = match asked {
         Some(language) if !language::answer_matches(language, &first) => {
             // One retry, with the ask moved after the articles: a small model
             // weighs what it reads last most, which is why `key_points_prompt`
-            // puts its instructions after the article too. A model that
+            // puts its instructions after the article too. The retry also names
+            // what the first answer got wrong, and tells the UI it is coming,
+            // so the second model call does not read as a hang. A model that
             // refuses twice is reported, not argued with.
-            let retry =
-                provider::complete(&config, digest_prompt(&sections, Some(language), true), 180)
-                    .await?;
+            let _ = app.emit(
+                "feedlight://digest-retry",
+                DigestRetryEvent {
+                    asked: language.code.to_string(),
+                    asked_name: language.name.to_string(),
+                },
+            );
+            let retry = provider::complete(
+                &config,
+                digest_prompt(&sections, Some(language), language::language_of(&first)),
+                180,
+            )
+            .await?;
             if language::answer_matches(language, &retry) {
                 (retry, true)
             } else {
@@ -320,11 +344,14 @@ pub async fn generate_digest(
 }
 
 /// The digest prompt. The language ask sits with the other rules at the first
-/// try, and after the articles when the first answer ignored it.
+/// try. On the retry — `retry_from` names the language the first answer came
+/// back in, when the app could tell — the ask moves after the articles and the
+/// prompt says what went wrong: a small model corrects better when told what
+/// it did than when told again what to do.
 fn digest_prompt(
     sections: &str,
     language: Option<&language::Language>,
-    ask_after_articles: bool,
+    retry_from: Option<&language::Language>,
 ) -> String {
     let rules =
         "The following are news articles published in the last 24 hours, grouped by source.\n\
@@ -334,10 +361,19 @@ Output ONLY a plain list — one highlight per line, each line starting with \"-
 No intro, no outro, no blank lines between items, no markdown other than the leading dash.\n";
     let ask = language.map(language::instruction).unwrap_or_default();
 
-    if ask_after_articles {
-        format!("{rules}{sections}\n{ask}")
-    } else {
-        format!("{rules}{ask}{sections}")
+    match retry_from {
+        Some(prev) => {
+            let correction = match language {
+                Some(want) if want.code != prev.code => {
+                    format!("Your previous answer was in {}.\n", prev.name)
+                }
+                // The first answer's language could not be read, so there is
+                // nothing to correct by name; the ask alone has to do.
+                _ => String::new(),
+            };
+            format!("{rules}{sections}\n{correction}{ask}")
+        }
+        None => format!("{rules}{ask}{sections}"),
     }
 }
 
@@ -469,7 +505,7 @@ mod tests {
 
     #[test]
     fn the_digest_prompt_asks_for_the_language_with_the_other_rules() {
-        let prompt = digest_prompt("== Feeds ==\n1. \"T\"", language::find("de"), false);
+        let prompt = digest_prompt("== Feeds ==\n1. \"T\"", language::find("de"), None);
         let rules = prompt.find("Write exactly 4-6").unwrap();
         let ask = prompt.find("in German").unwrap();
         let articles = prompt.find("== Feeds ==").unwrap();
@@ -480,14 +516,24 @@ mod tests {
     }
 
     #[test]
-    fn the_digest_retry_puts_the_ask_after_the_articles() {
-        let prompt = digest_prompt("== Feeds ==\n1. \"T\"", language::find("de"), true);
-        assert!(prompt.find("== Feeds ==").unwrap() < prompt.find("in German").unwrap());
+    fn the_digest_retry_puts_the_ask_after_the_articles_and_names_the_slip() {
+        let prompt = digest_prompt(
+            "== Feeds ==\n1. \"T\"",
+            language::find("de"),
+            language::find("en"),
+        );
+        let articles = prompt.find("== Feeds ==").unwrap();
+        let correction = prompt.find("Your previous answer was in English.").unwrap();
+        let ask = prompt.find("in German").unwrap();
+        // The articles come first, then what went wrong, then the ask: the
+        // model weighs what it reads last most.
+        assert!(articles < correction);
+        assert!(correction < ask);
     }
 
     #[test]
     fn the_digest_prompt_asks_for_nothing_when_no_language_is_known() {
-        let plain = digest_prompt("== Feeds ==", None, false);
+        let plain = digest_prompt("== Feeds ==", None, None);
         assert!(!plain.contains("Do not answer in another language"));
         assert!(plain.contains("Write exactly 4-6"));
     }

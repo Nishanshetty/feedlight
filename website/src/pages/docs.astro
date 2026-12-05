@@ -463,8 +463,9 @@ npm run tauri build    # production .dmg + .app</code></pre>
         </p>
         <p>
           Which language a model really answers in is not something an app can know in advance, so Feedlight asks for
-          yours, asks once more with the request placed after the articles when the first answer ignored it, and says so
-          under the highlights when a model still answers in another language — instead of switching without a word.
+          yours, asks once more with the request placed after the articles when the first answer ignored it (the button
+          reads “Retrying in …” while it does), and says so under the highlights when a model still answers in another
+          language — instead of switching without a word.
         </p>
         <figure>
           <img src={`${base}/screenshots/digest.webp`} alt="Today's Digest — an AI summary of the last 24 hours" loading="lazy" />
