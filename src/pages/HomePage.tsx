@@ -12,6 +12,7 @@ import SidebarContent from "../components/SidebarContent";
 import Timeline from "../components/Timeline";
 import AnalyticsDashboard from "../components/AnalyticsDashboard";
 import DigestView from "../components/DigestView";
+import NewsletterView from "../components/NewsletterView";
 import DiscoverView from "../components/DiscoverView";
 import HighlightsView from "../components/HighlightsView";
 import SavedView from "../components/SavedView";
@@ -26,6 +27,7 @@ export default function HomePage() {
   const [activeFolder, setActiveFolder] = useState<string | null>(null);
   const [activeAnalytics, setActiveAnalytics] = useState(false);
   const [activeDigest, setActiveDigest] = useState(false);
+  const [activeNewsletter, setActiveNewsletter] = useState(false);
   const [activeDiscover, setActiveDiscover] = useState(false);
   const [activeStarred, setActiveStarred] = useState(false);
   const [activeToday, setActiveToday] = useState(false);
@@ -69,6 +71,7 @@ export default function HomePage() {
   function handleNavigate(filter: NavFilter) {
     setActiveAnalytics(!!filter.analytics);
     setActiveDigest(!!filter.digest);
+    setActiveNewsletter(!!filter.newsletter);
     setActiveDiscover(!!filter.discover);
     setActiveStarred(!!filter.starred);
     setActiveToday(!!filter.today);
@@ -78,6 +81,7 @@ export default function HomePage() {
     if (
       filter.analytics ||
       filter.digest ||
+      filter.newsletter ||
       filter.discover ||
       filter.starred ||
       filter.today ||
@@ -151,6 +155,7 @@ export default function HomePage() {
       activeFolder={activeFolder}
       activeAnalytics={activeAnalytics}
       activeDigest={activeDigest}
+      activeNewsletter={activeNewsletter}
       activeDiscover={activeDiscover}
       activeStarred={activeStarred}
       activeToday={activeToday}
@@ -174,6 +179,8 @@ export default function HomePage() {
     <DiscoverView feeds={feeds} onFeedAdded={handleFeedAdded} />
   ) : activeDigest ? (
     <DigestView />
+  ) : activeNewsletter ? (
+    <NewsletterView />
   ) : activeAnalytics ? (
     <div>
       {analyticsError ? (

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getSavedItems, unsaveItem, upsertItemState } from "../lib/db";
+import { announceSaved, onSavedChange } from "../lib/app-events";
 import type { TimelineItem } from "../types/database";
 import { useKeyboardShortcuts } from "../lib/hooks/use-keyboard-shortcuts";
 import FeedItemCard from "./FeedItemCard";
@@ -19,6 +20,10 @@ export default function SavedView({ refreshKey, onStatesChanged }: Props) {
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
 
+  // Re-read the list when something is saved or unsaved elsewhere (the reader).
+  const [changes, setChanges] = useState(0);
+  useEffect(() => onSavedChange(() => setChanges((n) => n + 1)), []);
+
   useEffect(() => {
     setIsLoading(true);
     setLoadError("");
@@ -30,7 +35,7 @@ export default function SavedView({ refreshKey, onStatesChanged }: Props) {
       })
       .catch((err) => setLoadError(String(err)))
       .finally(() => setIsLoading(false));
-  }, [refreshKey]);
+  }, [refreshKey, changes]);
 
   const itemRefs = useRef<(HTMLLIElement | null)[]>([]);
   useEffect(() => {
@@ -61,7 +66,10 @@ export default function SavedView({ refreshKey, onStatesChanged }: Props) {
     setItems((prev) => prev.filter((i) => i.id !== item.id));
     setSelectedIndex(-1);
     unsaveItem({ id: item.id, feed_id: item.feed_id })
-      .then(onStatesChanged)
+      .then(() => {
+        announceSaved(item.id, false);
+        onStatesChanged();
+      })
       .catch(console.error);
   }
 

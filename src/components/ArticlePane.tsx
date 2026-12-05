@@ -30,12 +30,24 @@ import {
   getSavedArticleId,
   saveExternalArticle,
   removeSavedArticleByUrl,
+  getItemSaveState,
+  getDraftPickFor,
+  addPick,
+  removePick,
+  updatePick,
   getTagsForItem,
   addTagToItem,
   removeTagFromItem,
   listTags,
 } from "../lib/db";
 import { useReader } from "../lib/reader-context";
+import {
+  announceIssueChanged,
+  announceSaved,
+  onIssueChange,
+  onSavedChange,
+} from "../lib/app-events";
+import type { IssuePick } from "../lib/newsletter";
 import { buildNoteBody, obsidianOpenUrl } from "../lib/obsidian-note";
 import {
   findObsidianNote,
@@ -138,6 +150,17 @@ type KeyPointsControls = {
 type SaveControls = {
   saved: boolean;
   onToggle: () => void;
+};
+
+/** "Add to issue": this feed article's place in the newsletter draft. */
+type IssueControls = {
+  pick: IssuePick | null;
+  /** The article's highlights, offered as the pick's quote. */
+  quotes: string[];
+  onAdd: () => void;
+  onRemove: () => void;
+  onComment: (comment: string) => void;
+  onQuote: (quote: string | null) => void;
 };
 
 type ReaderSettings = {
@@ -326,6 +349,141 @@ function TagBar({ itemId }: { itemId: string }) {
 
 // ─── PaneHeader ───────────────────────────────────────────────────────────────
 
+/**
+ * Adds the article to the newsletter draft, with a one-line public comment
+ * and optionally one highlight as its quote.
+ */
+function IssueButton({ issue }: { issue: IssueControls }) {
+  const [open, setOpen] = useState(false);
+  // What's being typed; null shows the saved comment, which can also change
+  // in the Newsletter view.
+  const [typing, setTyping] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const inIssue = issue.pick !== null;
+  const comment = typing ?? issue.pick?.comment ?? "";
+
+  useEffect(() => {
+    if (!open) return;
+    function onDown(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) close();
+    }
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  });
+
+  function saveComment() {
+    if (issue.pick && typing !== null && typing !== issue.pick.comment)
+      issue.onComment(typing);
+    setTyping(null);
+  }
+
+  function close() {
+    saveComment();
+    setOpen(false);
+  }
+
+  function toggle() {
+    if (open) return close();
+    if (!inIssue) issue.onAdd();
+    setOpen(true);
+  }
+
+  const label = inIssue ? "In this week's issue" : "Add to this week's issue";
+  return (
+    <div ref={ref} className="relative shrink-0">
+      <button
+        onClick={toggle}
+        aria-label={label}
+        aria-expanded={open}
+        title={label}
+        className={`flex h-7 w-7 items-center justify-center rounded transition-colors hover:bg-reader-hover ${inIssue ? "text-reader-text" : "text-reader-text-muted hover:text-reader-text"}`}
+      >
+        <svg
+          className="h-3.5 w-3.5"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M4 5h12a2 2 0 012 2v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5z" />
+          <path d="M18 9h1a1 1 0 011 1v8a2 2 0 01-2 2" />
+          {inIssue ? (
+            <path d="M7.5 12.5l2 2 4-4.5" />
+          ) : (
+            <path d="M11 9v7M7.5 12.5h7" />
+          )}
+        </svg>
+      </button>
+
+      {open && issue.pick && (
+        <div className="absolute right-0 top-9 z-50 w-72 space-y-3 rounded-lg border border-reader-border bg-reader-bg p-3 shadow-lg">
+          <p className="text-ui-small font-label font-bold uppercase tracking-[0.14em] text-reader-text-muted">
+            In this week&rsquo;s issue
+          </p>
+          <label className="block space-y-1">
+            <span className="text-xs font-body text-reader-text">
+              Why it&rsquo;s worth reading{" "}
+              <span className="text-reader-text-muted">(optional)</span>
+            </span>
+            <textarea
+              autoFocus
+              rows={2}
+              value={comment}
+              onChange={(e) => setTyping(e.target.value)}
+              onBlur={saveComment}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  close();
+                }
+                if (e.key === "Escape") close();
+              }}
+              placeholder="One line for your readers…"
+              className="w-full resize-none rounded border border-reader-border bg-reader-hover px-2 py-1.5 text-xs font-body text-reader-text focus:outline-none focus:ring-1 focus:ring-reader-text-muted"
+            />
+          </label>
+          {issue.quotes.length > 0 && (
+            <label className="block space-y-1">
+              <span className="text-xs font-body text-reader-text">Quote</span>
+              <select
+                value={issue.pick.quote ?? ""}
+                onChange={(e) => issue.onQuote(e.target.value || null)}
+                className="w-full rounded border border-reader-border bg-reader-hover px-2 py-1.5 text-xs font-body text-reader-text"
+              >
+                <option value="">No quote</option>
+                {issue.quotes.map((q) => (
+                  <option key={q} value={q}>
+                    {q.length > 70 ? `${q.slice(0, 70)}…` : q}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="flex items-center justify-between">
+            <button
+              onClick={() => {
+                issue.onRemove();
+                setOpen(false);
+              }}
+              className="text-xs font-label text-reader-text-muted transition-colors hover:text-error"
+            >
+              Remove from issue
+            </button>
+            <button
+              onClick={close}
+              className="rounded bg-reader-hover px-3 py-1 text-xs font-label text-reader-text transition-colors hover:opacity-80"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PaneHeader({
   title,
   url,
@@ -337,6 +495,7 @@ function PaneHeader({
   settings,
   highlights,
   save,
+  issue,
 }: {
   title: string | null;
   url: string;
@@ -348,6 +507,7 @@ function PaneHeader({
   settings?: ReaderSettings;
   highlights?: HighlightControls;
   save?: SaveControls;
+  issue?: IssueControls;
 }) {
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -452,6 +612,8 @@ function PaneHeader({
           </svg>
         </button>
       )}
+
+      {issue && <IssueButton issue={issue} />}
 
       {/* Key points button */}
       {keyPoints && (
@@ -1108,7 +1270,8 @@ export default function ArticlePane({
   onClose,
 }: Props) {
   const [result, setResult] = useState<ExtractResult>({ state: "loading" });
-  // Save state — only meaningful for external (⌘L) reads, which have no itemId.
+  // Save state. Feed articles (itemId set) save by starring the item; external
+  // (⌘L) reads, which have no itemId, save by becoming an item in Saved.
   const isExternal = !itemId;
   const [isSaved, setIsSaved] = useState(false);
   // For external (⌘L) reads: the saved item's id once saved, so tags can attach.
@@ -1648,6 +1811,48 @@ export default function ArticlePane({
       stale = true;
     };
   }, [url, isYT, itemId, content]);
+
+  // Whether this item comes from a feed (only those can be saved here or
+  // added to the newsletter) and whether it's saved, kept in step with the
+  // timeline and Saved view, which can change it while the reader is open.
+  const [feedArticle, setFeedArticle] = useState(false);
+  useEffect(() => {
+    if (!itemId) return;
+    let stale = false;
+    getItemSaveState(itemId)
+      .then((state) => {
+        if (stale) return;
+        setFeedArticle(state.feedArticle);
+        setIsSaved(state.saved);
+      })
+      .catch(() => {});
+    const stop = onSavedChange((id, saved) => {
+      if (id === itemId) setIsSaved(saved);
+    });
+    return () => {
+      stale = true;
+      stop();
+    };
+  }, [itemId]);
+
+  // This article's pick in the newsletter draft, if any.
+  const [issuePick, setIssuePick] = useState<IssuePick | null>(null);
+  useEffect(() => {
+    if (!itemId || !feedArticle) return;
+    let stale = false;
+    const load = () =>
+      getDraftPickFor(itemId)
+        .then((pick) => {
+          if (!stale) setIssuePick(pick);
+        })
+        .catch(() => {});
+    load();
+    const stop = onIssueChange(load);
+    return () => {
+      stale = true;
+      stop();
+    };
+  }, [itemId, feedArticle]);
 
   // Track whether this external article is already saved (and its item id)
   useEffect(() => {
@@ -2375,6 +2580,27 @@ export default function ArticlePane({
   async function handleToggleSave() {
     const next = !isSaved;
     setIsSaved(next); // optimistic
+    if (itemId) {
+      try {
+        await upsertItemState(itemId, { is_starred: next });
+        announceSaved(itemId, next);
+        queueObsidianSync(itemId);
+        // Keep the text, as highlighting does: saved articles read offline
+        // and assistants get the full text rather than the feed's summary.
+        if (next && result.state === "ok") {
+          setItemContent(itemId, {
+            title: result.title,
+            byline: result.byline,
+            siteName: result.siteName,
+            content: result.content,
+          }).catch(() => {});
+        }
+      } catch (err) {
+        setIsSaved(!next); // revert on failure
+        console.error("Failed to toggle saved state:", err);
+      }
+      return;
+    }
     try {
       if (next) {
         const savedContent =
@@ -2403,9 +2629,49 @@ export default function ArticlePane({
     }
   }
 
-  const saveControls: SaveControls | undefined = isExternal
-    ? { saved: isSaved, onToggle: handleToggleSave }
-    : undefined;
+  // ⌘L reads save by becoming an item in Saved; feed articles by starring.
+  // Items already in Saved (opened from there) keep Saved's own controls.
+  const saveControls: SaveControls | undefined =
+    isExternal || feedArticle
+      ? { saved: isSaved, onToggle: handleToggleSave }
+      : undefined;
+
+  const issueControls: IssueControls | undefined =
+    itemId && feedArticle
+      ? {
+          pick: issuePick,
+          quotes: highlights.map((h) => h.quote),
+          onAdd: () => {
+            addPick(itemId)
+              .then((pick) => {
+                setIssuePick(pick);
+                announceIssueChanged();
+              })
+              .catch(console.error);
+          },
+          onRemove: () => {
+            if (!issuePick) return;
+            setIssuePick(null);
+            removePick(issuePick.id)
+              .then(announceIssueChanged)
+              .catch(console.error);
+          },
+          onComment: (comment) => {
+            if (!issuePick) return;
+            setIssuePick({ ...issuePick, comment });
+            updatePick(issuePick, { comment })
+              .then(announceIssueChanged)
+              .catch(console.error);
+          },
+          onQuote: (quote) => {
+            if (!issuePick) return;
+            setIssuePick({ ...issuePick, quote });
+            updatePick(issuePick, { quote })
+              .then(announceIssueChanged)
+              .catch(console.error);
+          },
+        }
+      : undefined;
 
   const paneTitle = result.state === "ok" ? result.title : title;
   // The article's font, also used by the highlights panel so a quote there
@@ -2580,6 +2846,7 @@ export default function ArticlePane({
           keyPoints={keyPointsControls}
           chat={chatControls}
           save={saveControls}
+          issue={issueControls}
           settings={isYT ? undefined : settingsControls}
           highlights={
             itemId && !isYT

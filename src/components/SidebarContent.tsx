@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   deleteFeed,
+  getDraftPickCount,
   getTotalUnreadCount,
   getUnreadCountsByFeed,
   listTags,
@@ -14,6 +15,7 @@ import OpmlControls from "./OpmlControls";
 import SidebarNav from "./SidebarNav";
 import type { FeedEntry, NavFilter } from "./SidebarNav";
 import { useDockBadge } from "../lib/hooks/use-dock-badge";
+import { onIssueChange } from "../lib/app-events";
 
 type Props = {
   feeds: SubscribedFeed[];
@@ -21,6 +23,7 @@ type Props = {
   activeFolder: string | null;
   activeAnalytics: boolean;
   activeDigest: boolean;
+  activeNewsletter: boolean;
   activeDiscover: boolean;
   activeStarred: boolean;
   activeToday: boolean;
@@ -38,6 +41,7 @@ export default function SidebarContent({
   activeFolder,
   activeAnalytics,
   activeDigest,
+  activeNewsletter,
   activeDiscover,
   activeStarred,
   activeToday,
@@ -50,6 +54,14 @@ export default function SidebarContent({
 }: Props) {
   const [unreadByFeed, setUnreadByFeed] = useState<Record<string, number>>({});
   const [todayUnread, setTodayUnread] = useState(0);
+  // Articles in the newsletter draft, shown on the Newsletter row.
+  const [issuePicks, setIssuePicks] = useState(0);
+  useEffect(() => {
+    const load = () =>
+      getDraftPickCount().then(setIssuePicks).catch(console.error);
+    void load();
+    return onIssueChange(load);
+  }, []);
   const [tags, setTags] = useState<TagWithCount[]>([]);
   const [opmlOpen, setOpmlOpen] = useState(false);
 
@@ -141,6 +153,7 @@ export default function SidebarContent({
         activeFolder={activeFolder}
         activeAnalytics={activeAnalytics}
         activeDigest={activeDigest}
+        activeNewsletter={activeNewsletter}
         activeDiscover={activeDiscover}
         activeStarred={activeStarred}
         activeToday={activeToday}
@@ -148,6 +161,7 @@ export default function SidebarContent({
         activeTagId={activeTagId}
         tags={tags}
         todayUnread={todayUnread}
+        issuePicks={issuePicks}
         onNavigate={onNavigate}
         onUnsubscribe={handleUnsubscribe}
         onMoveToFolder={handleMoveToFolder}

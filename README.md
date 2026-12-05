@@ -50,6 +50,7 @@ Feedlight is signed and notarized by Apple, and runs on **macOS 13.3 Ventura or 
 - **Chat:** ask questions about the article, with suggested questions to get started.
 - **Explain / Ask:** select any passage and get an explanation, or quote it into a question.
 - **Daily digest:** a short summary of everything published in the last 24 hours.
+- **Weekly newsletter:** while reading, add articles to this week's issue with a one-line comment; then order them, feature one, add an intro (or let AI draft it from your comments) and copy the issue as rich text or Markdown to share. Past issues are kept.
 - **Discover:** search ideas based on your subscriptions, to find new feeds.
 
 Runs on [Ollama](https://ollama.com) or any OpenAI-compatible server (llama.cpp, LM Studio, vLLM), fully on your machine, or on [Gemini](https://aistudio.google.com/apikey) with your own key.

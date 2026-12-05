@@ -20,6 +20,22 @@ pub struct DigestArticle {
     pub feed_title: String,
 }
 
+/// One pick in the weekly newsletter, as the intro prompt sees it: the
+/// article and the user's own public one-liner about it.
+#[derive(Deserialize)]
+pub struct NewsletterArticle {
+    pub title: String,
+    pub source: String,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub quote: Option<String>,
+}
+
+/// Most picks and characters per field the intro prompt includes.
+const NEWSLETTER_MAX_ARTICLES: usize = 15;
+const NEWSLETTER_MAX_SNIPPET_CHARS: usize = 200;
+
 #[derive(Serialize)]
 pub struct DigestResult {
     pub overall_summary: String,
@@ -217,6 +233,66 @@ pub async fn key_takeaways(
         .collect())
 }
 
+/// A 2–3 sentence intro for the weekly newsletter, in the user's voice, built
+/// from their picks and their own one-liners about them.
+#[tauri::command]
+pub async fn newsletter_intro(
+    config: AiConfig,
+    articles: Vec<NewsletterArticle>,
+) -> Result<String, String> {
+    if articles.is_empty() {
+        return Ok(String::new());
+    }
+    let raw = provider::complete(&config, newsletter_intro_prompt(&articles), 120).await?;
+    Ok(clean_intro(&raw))
+}
+
+fn newsletter_intro_prompt(articles: &[NewsletterArticle]) -> String {
+    let clip = |s: &str| -> String {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        s.chars().take(NEWSLETTER_MAX_SNIPPET_CHARS).collect()
+    };
+    let mut list = String::new();
+    for (i, a) in articles.iter().take(NEWSLETTER_MAX_ARTICLES).enumerate() {
+        list.push_str(&format!(
+            "{}. \"{}\" ({})\n",
+            i + 1,
+            clip(&a.title),
+            clip(&a.source)
+        ));
+        if !a.comment.trim().is_empty() {
+            list.push_str(&format!("   Why I picked it: {}\n", clip(&a.comment)));
+        }
+        if let Some(q) = a.quote.as_deref().filter(|q| !q.trim().is_empty()) {
+            list.push_str(&format!("   Quote: \"{}\"\n", clip(q)));
+        }
+    }
+    // Instructions after the list, so a server that trims the prompt from the
+    // start keeps the task.
+    format!(
+        "These are the articles I picked for this week's issue, with what I said \
+about each:\n\n{list}\n---\n\
+Write the opening paragraph of my weekly reading newsletter for friends and colleagues. \
+2 or 3 sentences, first person, warm and plain. Build on what I said about the \
+articles; name the common threads or the one or two pieces that stood out; don't \
+list every article and don't invent opinions I didn't give. \
+Plain text only: no title, no greeting, no Markdown, no quotation marks around the paragraph. \
+Write in the same language as the articles."
+    )
+}
+
+/// The model's paragraph without surrounding quotes or a leading label.
+fn clean_intro(raw: &str) -> String {
+    let mut text = raw.trim();
+    for label in ["Intro:", "Introduction:", "Opening:"] {
+        if let Some(rest) = text.strip_prefix(label) {
+            text = rest.trim_start();
+        }
+    }
+    let text = text.trim_matches(|c| matches!(c, '"' | '“' | '”')).trim();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[tauri::command]
 pub async fn generate_digest(
     config: AiConfig,
@@ -298,6 +374,62 @@ pub async fn generate_discover_queries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn article(title: &str) -> NewsletterArticle {
+        NewsletterArticle {
+            title: title.into(),
+            source: "Alpha Blog".into(),
+            comment: "The clearest take on indexes".into(),
+            quote: Some("Use B-tree by default.".into()),
+        }
+    }
+
+    #[test]
+    fn newsletter_prompt_lists_picks_with_comments_and_quotes() {
+        let p = newsletter_intro_prompt(&[article("Postgres indexing tips")]);
+        // The task comes after the list.
+        assert!(p.find("Postgres").unwrap() < p.find("opening paragraph").unwrap());
+        assert!(p.contains("1. \"Postgres indexing tips\" (Alpha Blog)"));
+        assert!(p.contains("Why I picked it: The clearest take on indexes"));
+        assert!(p.contains("Quote: \"Use B-tree by default.\""));
+
+        let bare = NewsletterArticle {
+            title: "t".into(),
+            source: "s".into(),
+            comment: "  ".into(),
+            quote: Some(" ".into()),
+        };
+        let p = newsletter_intro_prompt(&[bare]);
+        assert!(!p.contains("Why I picked it"), "blank comments are skipped");
+        assert!(!p.contains("Quote:"), "blank quotes are skipped");
+    }
+
+    #[test]
+    fn newsletter_prompt_is_bounded() {
+        let many: Vec<_> = (0..40).map(|i| article(&format!("Article {i}"))).collect();
+        let p = newsletter_intro_prompt(&many);
+        assert!(p.contains("15. "));
+        assert!(!p.contains("16. "));
+
+        let long = NewsletterArticle {
+            title: "t".into(),
+            source: "s".into(),
+            comment: "x".repeat(1000),
+            quote: None,
+        };
+        let p = newsletter_intro_prompt(&[long]);
+        assert!(p.contains(&"x".repeat(NEWSLETTER_MAX_SNIPPET_CHARS)));
+        assert!(!p.contains(&"x".repeat(NEWSLETTER_MAX_SNIPPET_CHARS + 1)));
+    }
+
+    #[test]
+    fn intro_is_cleaned_up() {
+        assert_eq!(
+            clean_intro("  Intro: \"This week I kept\n coming back to databases.\"  "),
+            "This week I kept coming back to databases."
+        );
+        assert_eq!(clean_intro("“Plain.”"), "Plain.");
+    }
 
     #[test]
     fn a_text_that_fits_is_sent_whole() {
