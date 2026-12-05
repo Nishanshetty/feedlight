@@ -47,6 +47,18 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../migrations/007_feed_fetch_state.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 8,
+            description: "starred_at",
+            sql: include_str!("../migrations/008_starred_at.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 9,
+            description: "newsletter_issues",
+            sql: include_str!("../migrations/009_newsletter_issues.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -152,5 +164,121 @@ mod tests {
             has_read_progress,
             "item_states.read_progress missing after migrations"
         );
+    }
+
+    /// 008 dates existing saves from their last state change and leaves
+    /// unsaved items without a save date.
+    #[tokio::test]
+    async fn starred_at_is_backfilled_for_items_saved_before_it_existed() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        use sqlx::Row;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let (before, after): (Vec<_>, Vec<_>) = all().into_iter().partition(|m| m.version < 8);
+        for m in before {
+            sqlx::raw_sql(m.sql).execute(&pool).await.unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO feeds (id, url) VALUES ('f', 'https://x.example/feed');
+             INSERT INTO feed_items (id, feed_id, guid) VALUES ('saved', 'f', 'a'), ('plain', 'f', 'b');
+             INSERT INTO item_states (item_id, is_starred, updated_at) VALUES
+               ('saved', 1, '2026-11-01T10:00:00Z'), ('plain', 0, '2026-11-02T10:00:00Z');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for m in after {
+            sqlx::raw_sql(m.sql).execute(&pool).await.unwrap();
+        }
+
+        let rows = sqlx::query("SELECT item_id, starred_at FROM item_states ORDER BY item_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let got: Vec<(String, Option<String>)> = rows
+            .iter()
+            .map(|r| (r.get("item_id"), r.get("starred_at")))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("plain".to_string(), None),
+                (
+                    "saved".to_string(),
+                    Some("2026-11-01T10:00:00Z".to_string())
+                ),
+            ]
+        );
+    }
+
+    /// 009: one draft at a time, and a pick keeps its snapshot when the
+    /// article itself is deleted (pruned, or its feed unsubscribed).
+    #[tokio::test]
+    async fn newsletter_picks_survive_their_article_and_drafts_are_unique() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use sqlx::Row;
+        use std::str::FromStr;
+
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        for m in all() {
+            sqlx::raw_sql(m.sql).execute(&pool).await.unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO feeds (id, url) VALUES ('f', 'https://x.example/feed');
+             INSERT INTO feed_items (id, feed_id, guid) VALUES ('i', 'f', 'g');
+             INSERT INTO newsletter_issues (id, number) VALUES ('d1', 1);
+             INSERT INTO newsletter_picks (id, issue_id, item_id, title, link, source)
+               VALUES ('p', 'd1', 'i', 'A title', 'https://x.example/a', 'X');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let second_draft =
+            sqlx::query("INSERT INTO newsletter_issues (id, number) VALUES ('d2', 2)")
+                .execute(&pool)
+                .await;
+        assert!(second_draft.is_err(), "only one draft may exist");
+        sqlx::query("UPDATE newsletter_issues SET status = 'published' WHERE id = 'd1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO newsletter_issues (id, number) VALUES ('d2', 2)")
+            .execute(&pool)
+            .await
+            .expect("a new draft once the old one is published");
+
+        sqlx::query("DELETE FROM feeds WHERE id = 'f'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let row = sqlx::query("SELECT item_id, title, link FROM newsletter_picks WHERE id = 'p'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<Option<String>, _>("item_id"), None);
+        assert_eq!(row.get::<String, _>("title"), "A title");
+        assert_eq!(row.get::<String, _>("link"), "https://x.example/a");
+
+        sqlx::query("DELETE FROM newsletter_issues WHERE id = 'd1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM newsletter_picks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "picks go with their issue");
     }
 }

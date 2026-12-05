@@ -1,5 +1,12 @@
 import Database from "@tauri-apps/plugin-sql";
 import { v4 as uuidv4 } from "uuid";
+import {
+  defaultIssueTitle,
+  swapPositions,
+  type Issue,
+  type IssuePick,
+  type Suggestion,
+} from "./newsletter";
 import type {
   SubscribedFeed,
   TimelineItem,
@@ -114,6 +121,8 @@ export async function updateFeedFolder(
 export async function eraseAllData(): Promise<void> {
   const db = await getDb();
   for (const table of [
+    "newsletter_picks",
+    "newsletter_issues",
     "highlights",
     "item_takeaways",
     "item_content",
@@ -417,15 +426,26 @@ export async function upsertItemState(
   }>,
 ): Promise<void> {
   const db = await getDb();
+  // starred_at records when the item was saved: set when is_starred turns on,
+  // kept while it stays on, cleared when it turns off, untouched otherwise.
+  // In the DO UPDATE branch, bare column names are the row's values before
+  // this update.
   await db.execute(
-    `INSERT INTO item_states (item_id, is_read, is_saved, is_starred, read_progress, updated_at)
-     VALUES ($1, COALESCE($2, 0), COALESCE($3, 0), COALESCE($4, 0), COALESCE($5, 0), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    `INSERT INTO item_states (item_id, is_read, is_saved, is_starred, read_progress, updated_at, starred_at)
+     VALUES ($1, COALESCE($2, 0), COALESCE($3, 0), COALESCE($4, 0), COALESCE($5, 0), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+             CASE WHEN $4 = 1 THEN strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END)
      ON CONFLICT (item_id) DO UPDATE SET
        is_read       = COALESCE($2, is_read),
        is_saved      = COALESCE($3, is_saved),
        is_starred    = COALESCE($4, is_starred),
        read_progress = COALESCE($5, read_progress),
-       updated_at    = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`,
+       updated_at    = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+       starred_at    = CASE
+                         WHEN $4 IS NULL THEN starred_at
+                         WHEN $4 = 0 THEN NULL
+                         WHEN is_starred = 1 AND starred_at IS NOT NULL THEN starred_at
+                         ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                       END`,
     [
       itemId,
       patch.is_read !== undefined ? (patch.is_read ? 1 : 0) : null,
@@ -434,6 +454,27 @@ export async function upsertItemState(
       patch.read_progress ?? null,
     ],
   );
+}
+
+/**
+ * Whether an item comes from a feed (rather than the ⌘L Saved feed) and
+ * whether it's saved (starred).
+ */
+export async function getItemSaveState(
+  itemId: string,
+): Promise<{ feedArticle: boolean; saved: boolean }> {
+  const db = await getDb();
+  const rows = await db.select<Array<{ feed_id: string; is_starred: number }>>(
+    `SELECT fi.feed_id, COALESCE(ist.is_starred, 0) AS is_starred
+       FROM feed_items fi LEFT JOIN item_states ist ON ist.item_id = fi.id
+      WHERE fi.id = $1`,
+    [itemId],
+  );
+  const row = rows[0];
+  return {
+    feedArticle: !!row && row.feed_id !== SAVED_FEED_ID,
+    saved: row?.is_starred === 1,
+  };
 }
 
 export async function getItemProgress(itemId: string): Promise<number> {
@@ -563,6 +604,232 @@ export async function getAllHighlights(): Promise<HighlightWithArticle[]> {
      JOIN feed_items fi ON fi.id = h.item_id
      JOIN feeds f ON f.id = fi.feed_id
      ORDER BY h.created_at DESC`,
+  );
+}
+
+// ─── Weekly newsletter ────────────────────────────────────────────────────────
+// Issues are numbered; at most one is a draft (a unique index enforces it).
+// Picks snapshot the article's title, link and source, so published issues
+// survive pruning and unsubscribing. Only feed articles can be picked: pages
+// and PDFs opened with ⌘L (the Saved feed) can be personal files.
+
+type IssueRow = Omit<Issue, "status"> & { status: string };
+type PickRow = Omit<IssuePick, "featured"> & { featured: number };
+
+const toIssue = (r: IssueRow): Issue => ({
+  ...r,
+  status: r.status === "published" ? "published" : "draft",
+});
+const toPick = (r: PickRow): IssuePick => ({
+  ...r,
+  featured: r.featured === 1,
+});
+
+export async function getDraftIssue(): Promise<Issue | null> {
+  const db = await getDb();
+  const rows = await db.select<IssueRow[]>(
+    `SELECT * FROM newsletter_issues WHERE status = 'draft' LIMIT 1`,
+  );
+  return rows[0] ? toIssue(rows[0]) : null;
+}
+
+/** The current draft, starting the next numbered issue if there is none. */
+export async function getOrCreateDraft(): Promise<Issue> {
+  const existing = await getDraftIssue();
+  if (existing) return existing;
+  const db = await getDb();
+  const [{ next }] = await db.select<Array<{ next: number }>>(
+    `SELECT COALESCE(MAX(number), 0) + 1 AS next FROM newsletter_issues`,
+  );
+  // OR IGNORE: if another caller created the draft first, use theirs.
+  await db.execute(
+    `INSERT OR IGNORE INTO newsletter_issues (id, number, title) VALUES ($1, $2, $3)`,
+    [uuidv4(), next, defaultIssueTitle(next, new Date())],
+  );
+  const created = await getDraftIssue();
+  if (!created) throw new Error("Couldn't start a new issue.");
+  return created;
+}
+
+export async function updateIssue(
+  id: string,
+  patch: { title?: string; intro?: string },
+): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    `UPDATE newsletter_issues
+        SET title = COALESCE($2, title), intro = COALESCE($3, intro)
+      WHERE id = $1`,
+    [id, patch.title ?? null, patch.intro ?? null],
+  );
+}
+
+export async function publishIssue(id: string): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    `UPDATE newsletter_issues
+        SET status = 'published',
+            published_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+      WHERE id = $1 AND status = 'draft'`,
+    [id],
+  );
+}
+
+export async function listPublishedIssues(): Promise<Issue[]> {
+  const db = await getDb();
+  const rows = await db.select<IssueRow[]>(
+    `SELECT * FROM newsletter_issues WHERE status = 'published'
+      ORDER BY number DESC`,
+  );
+  return rows.map(toIssue);
+}
+
+/** When the last issue was published, or null before the first. */
+export async function getLastPublishedAt(): Promise<string | null> {
+  const db = await getDb();
+  const rows = await db.select<Array<{ at: string | null }>>(
+    `SELECT MAX(published_at) AS at FROM newsletter_issues WHERE status = 'published'`,
+  );
+  return rows[0]?.at ?? null;
+}
+
+export async function getIssuePicks(issueId: string): Promise<IssuePick[]> {
+  const db = await getDb();
+  const rows = await db.select<PickRow[]>(
+    `SELECT * FROM newsletter_picks WHERE issue_id = $1 ORDER BY position, added_at`,
+    [issueId],
+  );
+  return rows.map(toPick);
+}
+
+export async function getDraftPickCount(): Promise<number> {
+  const db = await getDb();
+  const rows = await db.select<Array<{ n: number }>>(
+    `SELECT COUNT(*) AS n FROM newsletter_picks p
+       JOIN newsletter_issues i ON i.id = p.issue_id
+      WHERE i.status = 'draft'`,
+  );
+  return rows[0]?.n ?? 0;
+}
+
+/** This article's pick in the current draft, or null. */
+export async function getDraftPickFor(
+  itemId: string,
+): Promise<IssuePick | null> {
+  const db = await getDb();
+  const rows = await db.select<PickRow[]>(
+    `SELECT p.* FROM newsletter_picks p
+       JOIN newsletter_issues i ON i.id = p.issue_id
+      WHERE i.status = 'draft' AND p.item_id = $1`,
+    [itemId],
+  );
+  return rows[0] ? toPick(rows[0]) : null;
+}
+
+/** Adds a feed article to the current draft (a no-op if it's already in). */
+export async function addPick(itemId: string): Promise<IssuePick> {
+  const db = await getDb();
+  const [article] = await db.select<
+    Array<{ title: string | null; link: string | null; source: string | null }>
+  >(
+    `SELECT fi.title, fi.link, f.title AS source
+       FROM feed_items fi JOIN feeds f ON f.id = fi.feed_id
+      WHERE fi.id = $1 AND fi.feed_id <> $2`,
+    [itemId, SAVED_FEED_ID],
+  );
+  if (!article) throw new Error("Only articles from your feeds can be added.");
+  const issue = await getOrCreateDraft();
+  await db.execute(
+    `INSERT INTO newsletter_picks (id, issue_id, item_id, position, title, link, source)
+     VALUES ($1, $2, $3,
+             (SELECT COALESCE(MAX(position), -1) + 1 FROM newsletter_picks WHERE issue_id = $2),
+             $4, $5, $6)
+     ON CONFLICT (issue_id, item_id) DO NOTHING`,
+    [uuidv4(), issue.id, itemId, article.title, article.link, article.source],
+  );
+  const pick = await getDraftPickFor(itemId);
+  if (!pick) throw new Error("Couldn't add the article.");
+  return pick;
+}
+
+/** Edits a pick. Featuring one un-features the others in its issue. */
+export async function updatePick(
+  pick: Pick<IssuePick, "id" | "issue_id">,
+  patch: { comment?: string; quote?: string | null; featured?: boolean },
+): Promise<void> {
+  const db = await getDb();
+  if (patch.featured) {
+    await db.execute(
+      `UPDATE newsletter_picks SET featured = 0 WHERE issue_id = $1`,
+      [pick.issue_id],
+    );
+  }
+  await db.execute(
+    `UPDATE newsletter_picks
+        SET comment  = COALESCE($2, comment),
+            quote    = CASE WHEN $3 = 1 THEN $4 ELSE quote END,
+            featured = COALESCE($5, featured)
+      WHERE id = $1`,
+    [
+      pick.id,
+      patch.comment ?? null,
+      "quote" in patch ? 1 : 0,
+      patch.quote ?? null,
+      patch.featured === undefined ? null : patch.featured ? 1 : 0,
+    ],
+  );
+}
+
+export async function removePick(pickId: string): Promise<void> {
+  const db = await getDb();
+  await db.execute(`DELETE FROM newsletter_picks WHERE id = $1`, [pickId]);
+}
+
+/** Moves a pick one place up (-1) or down (+1) within its issue. */
+export async function movePick(
+  picks: IssuePick[],
+  pickId: string,
+  direction: -1 | 1,
+): Promise<void> {
+  const swap = swapPositions(picks, pickId, direction);
+  if (!swap) return;
+  const db = await getDb();
+  for (const { id, position } of swap) {
+    await db.execute(
+      `UPDATE newsletter_picks SET position = $2 WHERE id = $1`,
+      [id, position],
+    );
+  }
+}
+
+/**
+ * Feed articles saved or highlighted since `since` that aren't in the draft
+ * yet: candidates the user can add with one click. Newest activity first.
+ */
+export async function getNewsletterSuggestions(
+  since: string,
+): Promise<Suggestion[]> {
+  const db = await getDb();
+  return db.select<Suggestion[]>(
+    `SELECT fi.id AS item_id, fi.title, fi.link, f.title AS feed_title,
+            CASE WHEN ist.is_starred = 1 THEN ist.starred_at END AS saved_at,
+            (SELECT COUNT(*) FROM highlights h WHERE h.item_id = fi.id) AS highlight_count,
+            MAX(COALESCE(CASE WHEN ist.is_starred = 1 THEN ist.starred_at END, ''),
+                COALESCE((SELECT MAX(h.created_at) FROM highlights h WHERE h.item_id = fi.id), ''))
+              AS activity_at
+       FROM feed_items fi
+       JOIN feeds f ON f.id = fi.feed_id
+       LEFT JOIN item_states ist ON ist.item_id = fi.id
+      WHERE fi.feed_id <> $2
+        AND ((ist.is_starred = 1 AND ist.starred_at >= $1)
+             OR EXISTS (SELECT 1 FROM highlights h
+                         WHERE h.item_id = fi.id AND h.created_at >= $1))
+        AND NOT EXISTS (SELECT 1 FROM newsletter_picks p
+                          JOIN newsletter_issues i ON i.id = p.issue_id
+                         WHERE i.status = 'draft' AND p.item_id = fi.id)
+      ORDER BY activity_at DESC
+      LIMIT 50`,
+    [since, SAVED_FEED_ID],
   );
 }
 

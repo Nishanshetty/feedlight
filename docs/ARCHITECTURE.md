@@ -111,7 +111,9 @@ UNIQUE `(feed_id, guid)` — the crawler upserts on this.
 
 **`item_states`** — per-item user state (single-user; booleans are 0/1 INTEGERs).
 `item_id` (PK → feed_items, cascade), `is_read`, `is_saved`, `is_starred`,
-`read_progress` (REAL 0..1), `updated_at`.
+`read_progress` (REAL 0..1), `updated_at`, `starred_at` (when the item was saved;
+NULL while unsaved. Set by `upsertItemState` only when `is_starred` turns on, since
+`updated_at` changes on every read and scroll).
 
 **`item_content`** — archived extracted article (JSON: title/byline/siteName/content).
 `item_id` (PK → feed_items, cascade), `content_json`, `archived_at`. Written when an
@@ -126,6 +128,16 @@ saved/offline reads open instantly.
 `item_id` (PK → feed_items, cascade), `takeaways_json`, `model`, `created_at`. A
 model change invalidates the cache (the client regenerates).
 
+**`newsletter_issues`** — weekly newsletter issues. `id` (PK), `number` (UNIQUE, 1, 2,
+3…), `title`, `intro`, `status` (`draft` | `published`), `created_at`, `published_at`. A
+partial unique index allows only one `draft`.
+
+**`newsletter_picks`** — articles picked for an issue. `id` (PK), `issue_id` (→ issues,
+cascade), `item_id` (→ feed_items, **SET NULL**), `position`, `featured`, `comment` (the
+user's public one-liner), `quote` (one highlight, optional), and a snapshot of `title`,
+`link`, `source` taken when picked, so published issues survive pruning and
+unsubscribing. UNIQUE `(issue_id, item_id)`.
+
 ### Migrations
 
 | Version | File | Adds |
@@ -137,6 +149,8 @@ model change invalidates the cache (the client regenerates).
 | 5 | `005_takeaways.sql` | `item_takeaways` |
 | 6 | `006_tags.sql` | `tags`, `item_tags`, `feed_default_tags` |
 | 7 | `007_feed_fetch_state.sql` | `feeds.last_modified`, `feeds.last_error`, `feeds.error_count` |
+| 8 | `008_starred_at.sql` | `item_states.starred_at`, backfilled from `updated_at` for saved items |
+| 9 | `009_newsletter_issues.sql` | `newsletter_issues`, `newsletter_picks` |
 
 Migrations are registered in `src-tauri/src/migrations.rs`. Its tests check that
 versions are unique and increasing, that every `.sql` file is registered, and that
@@ -147,7 +161,7 @@ instead.
 > **Gotcha:** running the app applies registered migrations to the dev DB
 > immediately. Reverting a migration file does **not** un-apply it, and the next
 > migration that reuses a version number is silently skipped. When reverting, check
-> `_sqlx_migrations` or burn the version number. Next free version is **8**.
+> `_sqlx_migrations` or burn the version number. Next free version is **10**.
 
 ### Conventions
 
@@ -176,7 +190,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | `feed` | `fetch_feed`, `resolve_youtube_handle` | RSS/Atom fetch + autodiscovery; YouTube `@handle` → channel |
 | `extract` | `fetch_article_html`, `fetch_image_base64` | Fetch raw HTML for Readability; inline images past CSP |
 | `tts` | `synthesize_speech`, `list_tts_voices` | Google Cloud TTS (REST, user API key) |
-| `ai` | `list_local_models`, `check_gemini`, `chat_article`, `suggest_questions`, `key_takeaways`, `generate_digest`, `generate_discover_queries` | Prompts in `ai/mod.rs`; transport per backend (`ai/ollama.rs`, `ai/openai.rs`, `ai/gemini.rs`) behind `ai/provider.rs`. `provider::context_tokens` looks up the model's context window once per launch (Ollama `/api/show`, llama.cpp `n_ctx`); every Ollama request sends it as `num_ctx` |
+| `ai` | `list_local_models`, `check_gemini`, `chat_article`, `suggest_questions`, `key_takeaways`, `generate_digest`, `newsletter_intro`, `generate_discover_queries` | Prompts in `ai/mod.rs`; transport per backend (`ai/ollama.rs`, `ai/openai.rs`, `ai/gemini.rs`) behind `ai/provider.rs`. `provider::context_tokens` looks up the model's context window once per launch (Ollama `/api/show`, llama.cpp `n_ctx`); every Ollama request sends it as `num_ctx` |
 | `mcp` | `mcp_server_info` | Path and arguments of the bundled `feedlight-mcp` binary, for the setup snippets in Settings → Integrations |
 | `video` | `open_video_window` | Open a YouTube watch page top-level in its own window |
 | `export` | `sync_note`, `find_note` | Create/update one Obsidian note per article. Rewrites only Feedlight's frontmatter keys and the text between `<!-- feedlight:start/end -->`; finds notes again by `feedlight_id`; never deletes |
@@ -258,7 +272,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 
 | File | Responsibility |
 |------|----------------|
-| [db.ts](../src/lib/db.ts) | All SQLite queries (timeline, item state, feeds, highlights, saved, takeaways cache, analytics, digest) |
+| [db.ts](../src/lib/db.ts) | All SQLite queries (timeline, item state, feeds, highlights, saved, takeaways cache, analytics, digest, newsletter) |
 | [settings.ts](../src/lib/settings.ts) | Preferences (store) + secrets (keychain) accessors |
 | [analytics.ts](../src/lib/analytics.ts) | Classifies feeds (noisy / ignored / dead) for the dashboard |
 | [opml.ts](../src/lib/opml.ts) | OPML import/export (client-side XML) |
@@ -266,6 +280,8 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | [date-range.ts](../src/lib/date-range.ts) | Timeline date-range filters |
 | [highlight-anchor.ts](../src/lib/highlight-anchor.ts) | Text-quote anchoring/re-anchoring for highlights |
 | [obsidian-note.ts](../src/lib/obsidian-note.ts) | Builds a note's frontmatter and managed markdown (also used by the "Copy" buttons) |
+| [newsletter.ts](../src/lib/newsletter.ts) | Weekly newsletter types and pure, tested helpers: default issue title, where suggestions start (the last published issue), featured/rest ordering, move up/down, and the Markdown builder |
+| [app-events.ts](../src/lib/app-events.ts) | Window events so views stay in step: `announceSaved` / `onSavedChange` (reader, timeline, Saved view) and `announceIssueChanged` / `onIssueChange` (reader, Newsletter view, sidebar pick count) |
 | [obsidian-sync.ts](../src/lib/obsidian-sync.ts) | Automatic Obsidian sync: on when a vault folder is set; covers saved or highlighted items; `queueObsidianSync` debounces per item |
 | [hooks/use-feed-refresh.ts](../src/lib/hooks/use-feed-refresh.ts) | Subscribes to `feedlight://feeds-refreshed` |
 | [hooks/use-refresh-status.ts](../src/lib/hooks/use-refresh-status.ts) | Whether a refresh is running (`is_refreshing` + `feedlight://refresh-status`) |
@@ -276,7 +292,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 
 TanStack Router. [RootLayout](../src/pages/RootLayout.tsx) wraps
 [HomePage](../src/pages/HomePage.tsx) (the main shell, which switches between the
-timeline and the Saved/Highlights/Digest/Discover/Analytics views),
+timeline and the Saved/Highlights/Digest/Newsletter/Discover/Analytics views),
 [SettingsPage](../src/pages/SettingsPage.tsx), and [AnalyticsPage](../src/pages/AnalyticsPage.tsx).
 
 ### Key components
@@ -284,9 +300,9 @@ timeline and the Saved/Highlights/Digest/Discover/Analytics views),
 [AppShell](../src/components/AppShell.tsx) (header + sidebar + main, ⌘L read-URL),
 [SidebarContent](../src/components/SidebarContent.tsx) / [SidebarNav](../src/components/SidebarNav.tsx),
 [Timeline](../src/components/Timeline.tsx) → [TimelineList](../src/components/TimelineList.tsx) → [FeedItemCard](../src/components/FeedItemCard.tsx),
-[ArticlePane](../src/components/ArticlePane.tsx) (reader: extraction, TTS, AI, highlights, save, minimize, YouTube window),
+[ArticlePane](../src/components/ArticlePane.tsx) (reader: extraction, TTS, AI, highlights, save (feed articles star the item and archive its text; ⌘L pages become Saved items), minimize, YouTube window),
 plus [SavedView](../src/components/SavedView.tsx), [HighlightsView](../src/components/HighlightsView.tsx),
-[DigestView](../src/components/DigestView.tsx), [DiscoverView](../src/components/DiscoverView.tsx),
+[DigestView](../src/components/DigestView.tsx), [NewsletterView](../src/components/NewsletterView.tsx), [DiscoverView](../src/components/DiscoverView.tsx),
 [AnalyticsDashboard](../src/components/AnalyticsDashboard.tsx), [AddFeedForm](../src/components/AddFeedForm.tsx),
 [OpmlControls](../src/components/OpmlControls.tsx), [ReadUrlModal](../src/components/ReadUrlModal.tsx),
 [ShortcutsModal](../src/components/ShortcutsModal.tsx).
@@ -306,6 +322,7 @@ plus [SavedView](../src/components/SavedView.tsx), [HighlightsView](../src/compo
 | Resume reading | `ArticlePane` scroll → `item_states.read_progress` | — |
 | Text-to-speech | `ArticlePane` (system) | `tts::synthesize_speech`, `list_tts_voices` (google) |
 | AI key points / chat / discover | `ArticlePane`, `DiscoverView`, `DigestView` | `ai::*` |
+| Weekly newsletter | "Add to issue" in `ArticlePane` (`IssueButton`); `NewsletterView` (draft, picks, suggestions, preview, copy as rich text / Markdown, publish, past issues); `newsletter.ts`; issue functions in `db.ts` (feed articles only, never the `__saved__` feed; suggestions are saves since `starred_at` or highlights since the last published issue) | `ai::newsletter_intro` (optional intro from the picks' one-liners) |
 | Highlights | `ArticlePane`, `HighlightsView`, `highlight-anchor` | — |
 | Obsidian sync | `obsidian-sync`, `obsidian-note`; triggers in `ArticlePane`, `HighlightsView`, `TimelineList`; backfill in `SettingsPage` | `export::sync_note`, `export::find_note` |
 | Saved (feed items + external) | `SavedView`, `ArticlePane`, `db` (`__saved__` feed) | — |

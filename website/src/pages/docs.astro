@@ -45,6 +45,7 @@ const toc = [
     items: [
       { id: 'ai', label: 'AI features' },
       { id: 'digest', label: "Today's Digest" },
+      { id: 'newsletter', label: 'Weekly newsletter' },
       { id: 'analytics', label: 'Analytics' },
       { id: 'assistants', label: 'AI assistants (MCP)' },
     ],
@@ -459,6 +460,27 @@ npm run tauri build    # production .dmg + .app</code></pre>
           <img src={`${base}/screenshots/digest.webp`} alt="Today's Digest — an AI summary of the last 24 hours" loading="lazy" />
           <figcaption>Today's Digest — an at-a-glance summary of the last 24 hours, with sources below.</figcaption>
         </figure>
+
+        <!-- ════════════════════ NEWSLETTER ════════════════════ -->
+        <h2 id="newsletter">Weekly newsletter</h2>
+        <p>
+          If you like sharing what you read, Feedlight keeps a running draft of this week&rsquo;s issue. While reading an article
+          from your feeds, click <strong>Add to this week&rsquo;s issue</strong> in the reader&rsquo;s header and, if you like, write one
+          line on why it&rsquo;s worth reading and pick one of your highlights as its quote. The <strong>Newsletter</strong> row in the
+          sidebar shows how many articles are in the draft.
+        </p>
+        <p>
+          Open <strong>Newsletter</strong> to finish the issue: reorder the picks, star one as <strong>Featured</strong>, edit the title
+          and intro, and add anything from <strong>Suggestions</strong> (articles you saved or highlighted since the last issue). With
+          <a href="#ai">AI features</a> on, <strong>Draft from my picks</strong> writes the intro from your own comments. Then use
+          <strong>Copy Rich Text</strong> for Substack, Ghost, Gmail and other editors that keep formatting, or <strong>Copy Markdown</strong>
+          for Buttondown, GitHub or Obsidian. <strong>Mark as Published</strong> files the issue under <strong>Past issues</strong> and
+          starts the next one.
+        </p>
+        <p>
+          Only articles from your feeds can be added: pages and PDFs you opened directly with <kbd>⌘</kbd>+<kbd>L</kbd> stay out. Your
+          private highlight notes are never included; only the one-line comments you write for the issue.
+        </p>
 
         <!-- ════════════════════ ANALYTICS ════════════════════ -->
         <h2 id="analytics">Analytics</h2>

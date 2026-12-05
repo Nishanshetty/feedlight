@@ -17,6 +17,7 @@ export type NavFilter = {
   folder?: string;
   analytics?: boolean;
   digest?: boolean;
+  newsletter?: boolean;
   discover?: boolean;
   starred?: boolean;
   today?: boolean;
@@ -32,6 +33,7 @@ type Props = {
   activeFolder: string | null;
   activeAnalytics: boolean;
   activeDigest: boolean;
+  activeNewsletter: boolean;
   activeDiscover: boolean;
   activeStarred: boolean;
   activeToday: boolean;
@@ -39,6 +41,8 @@ type Props = {
   activeTagId: string | null;
   tags: TagWithCount[];
   todayUnread: number;
+  /** Articles in the newsletter draft. */
+  issuePicks: number;
   onNavigate: (filter: NavFilter) => void;
   onUnsubscribe: (subId: string, feedId: string, title: string) => void;
   onMoveToFolder: (feedId: string, folder: string | null) => void;
@@ -51,6 +55,8 @@ const NAV_ICONS = {
   starred: "M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z",
   digest:
     "M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z",
+  newsletter:
+    "M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z",
   discover:
     "M12 21a9 9 0 100-18 9 9 0 000 18zm2.8-11.8l-1.9 4.7-4.7 1.9 1.9-4.7 4.7-1.9z",
   highlights:
@@ -364,6 +370,7 @@ export default function SidebarNav({
   activeFolder,
   activeAnalytics,
   activeDigest,
+  activeNewsletter,
   activeDiscover,
   activeStarred,
   activeToday,
@@ -371,6 +378,7 @@ export default function SidebarNav({
   activeTagId,
   tags,
   todayUnread,
+  issuePicks,
   onNavigate,
   onUnsubscribe,
   onMoveToFolder,
@@ -404,6 +412,7 @@ export default function SidebarNav({
     !activeFolder &&
     !activeAnalytics &&
     !activeDigest &&
+    !activeNewsletter &&
     !activeDiscover &&
     !activeStarred &&
     !activeToday &&
@@ -478,6 +487,9 @@ export default function SidebarNav({
       )}
       {navRow("Digest", "digest", activeDigest, null, () =>
         onNavigate({ digest: true }),
+      )}
+      {navRow("Newsletter", "newsletter", activeNewsletter, issuePicks, () =>
+        onNavigate({ newsletter: true }),
       )}
       {navRow("Discover", "discover", activeDiscover, null, () =>
         onNavigate({ discover: true }),

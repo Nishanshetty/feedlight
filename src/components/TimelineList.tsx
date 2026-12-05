@@ -13,6 +13,7 @@ import { useKeyboardShortcuts } from "../lib/hooks/use-keyboard-shortcuts";
 import FeedItemCard from "./FeedItemCard";
 import { useReader } from "../lib/reader-context";
 import { queueObsidianSync } from "../lib/obsidian-sync";
+import { announceSaved, onSavedChange } from "../lib/app-events";
 
 const FIRST_PAGE_CURSOR = "2099-12-31T23:59:59.999Z";
 
@@ -83,6 +84,16 @@ export default function TimelineList({
   const [items, setItems] = useState<TimelineItem[]>([]);
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
   const [starredIds, setStarredIds] = useState<Set<string>>(new Set());
+  // Saves made in the reader or the Saved view update the bookmarks here.
+  useEffect(
+    () =>
+      onSavedChange((id, saved) =>
+        setStarredIds((prev) =>
+          prev.has(id) === saved ? prev : setToggle(prev, id),
+        ),
+      ),
+    [],
+  );
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const reader = useReader();
   const [hasMore, setHasMore] = useState(false);
@@ -211,7 +222,10 @@ export default function TimelineList({
     const next = !starredIds.has(id);
     setStarredIds((prev) => setToggle(prev, id));
     upsertItemState(id, { is_starred: next })
-      .then(() => queueObsidianSync(id))
+      .then(() => {
+        announceSaved(id, next);
+        queueObsidianSync(id);
+      })
       .catch(console.error);
   }
 
@@ -301,7 +315,10 @@ export default function TimelineList({
       const next = !starredIds.has(item.id);
       setStarredIds((prev) => setToggle(prev, item.id));
       upsertItemState(item.id, { is_starred: next })
-        .then(() => queueObsidianSync(item.id))
+        .then(() => {
+          announceSaved(item.id, next);
+          queueObsidianSync(item.id);
+        })
         .catch(console.error);
     },
     "Shift+A": handleMarkAllRead,

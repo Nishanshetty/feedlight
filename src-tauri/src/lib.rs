@@ -66,6 +66,7 @@ pub fn run() {
             commands::ai::suggest_questions,
             commands::ai::key_takeaways,
             commands::ai::generate_digest,
+            commands::ai::newsletter_intro,
             commands::ai::generate_discover_queries,
             commands::video::open_video_window,
             commands::pdf::extract_pdf_text,
