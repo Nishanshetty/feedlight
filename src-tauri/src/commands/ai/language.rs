@@ -71,9 +71,12 @@ const LANGUAGES: &[Language] = &[
         code: "de",
         name: "German",
         native: "Deutsch",
+        // No `die`/`als`: Dutch writes both the same way, so Dutch texts used
+        // to score German. `hat` stands in: Spanish and Italian write `ha`,
+        // Dutch `heeft`, so it belongs to German alone here.
         markers: &[
-            "und", "der", "die", "das", "nicht", "mit", "für", "auf", "ist", "von", "wird", "auch",
-            "eine", "sich", "als", "wenn", "über", "mehr", "wurde", "zwischen",
+            "und", "der", "das", "nicht", "mit", "für", "auf", "ist", "von", "wird", "auch",
+            "eine", "sich", "wenn", "über", "mehr", "wurde", "zwischen", "sind", "nach", "hat",
         ],
         script: None,
     },
@@ -81,9 +84,12 @@ const LANGUAGES: &[Language] = &[
         code: "fr",
         name: "French",
         native: "Français",
+        // No `le`/`que`: Italian writes its plural article `le`, and `que` is
+        // the most frequent word in Portuguese and Spanish, so both used to
+        // score French on neighbour texts (a `que`-heavy pt digest: fr 5, pt 2).
         markers: &[
-            "le", "les", "des", "et", "dans", "pour", "qui", "avec", "une", "est", "sur", "que",
-            "plus", "comme", "cette", "leur",
+            "les", "des", "et", "dans", "pour", "qui", "avec", "une", "est", "sur", "plus",
+            "comme", "cette", "leur", "ces",
         ],
         script: None,
     },
@@ -91,10 +97,11 @@ const LANGUAGES: &[Language] = &[
         code: "es",
         name: "Spanish",
         native: "Español",
-        // No `por`/`para`/`con`/`como`/`entre`/`una`: Portuguese and Italian use
-        // the same words, so they scored Spanish on neighbour texts.
+        // No `por`/`para`/`con`/`como`/`entre`/`una`/`del`: Portuguese, Italian
+        // and French use the same words (`del` is Italian di+il too), so they
+        // scored Spanish on neighbour texts.
         markers: &[
-            "el", "los", "del", "más", "pero", "está", "también", "sino", "así", "están",
+            "el", "los", "más", "pero", "está", "también", "sino", "así", "están", "muy",
         ],
         script: None,
     },
@@ -102,9 +109,11 @@ const LANGUAGES: &[Language] = &[
         code: "it",
         name: "Italian",
         native: "Italiano",
+        // No `il`: French writes `il` too ("he"), so Italian texts used to
+        // score French.
         markers: &[
-            "il", "che", "di", "per", "non", "sono", "questo", "anche", "quale", "come", "molto",
-            "nella", "però", "già", "degli", "della",
+            "che", "di", "per", "non", "sono", "questo", "anche", "quale", "come", "molto",
+            "nella", "però", "già", "degli", "della", "gli", "dopo", "delle",
         ],
         script: None,
     },
@@ -143,10 +152,10 @@ const LANGUAGES: &[Language] = &[
         code: "da",
         name: "Danish",
         native: "Dansk",
-        // No `der`/`mellan`/`kan`: German writes `der`, Swedish writes the other
-        // two the same way.
+        // No `der`/`mellan`/`kan`/`at`: German writes `der`, Swedish writes the
+        // other two the same way, and `at` is an everyday English word.
         markers: &[
-            "og", "at", "ikke", "også", "når", "hver", "skal", "gennem", "ved", "af",
+            "og", "ikke", "også", "når", "hver", "skal", "gennem", "ved", "af", "bliver",
         ],
         script: None,
     },
@@ -354,6 +363,19 @@ pub fn language_of(text: &str) -> Option<&'static Language> {
         }
     }
 
+    let mut ranked: Vec<(&'static str, usize)> = marker_hits(text).into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let (code, best) = ranked.first().copied()?;
+    let runner_up = ranked.get(1).map(|(_, count)| *count).unwrap_or(0);
+    if best < MIN_MARKER_HITS || best - runner_up < MIN_MARGIN {
+        return None;
+    }
+    find(code)
+}
+
+/// Per-language marker hits over `text`: the evidence `language_of` weighs.
+/// Shared with the tests so they guard the real counting, not a copy of it.
+fn marker_hits(text: &str) -> std::collections::HashMap<&'static str, usize> {
     let mut hits: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
     for word in words(text) {
         for language in LANGUAGES.iter().filter(|l| !l.markers.is_empty()) {
@@ -362,15 +384,7 @@ pub fn language_of(text: &str) -> Option<&'static Language> {
             }
         }
     }
-
-    let mut ranked: Vec<(&'static str, usize)> = hits.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let (code, best) = ranked.first().copied()?;
-    let runner_up = ranked.get(1).map(|(_, count)| *count).unwrap_or(0);
-    if best < MIN_MARKER_HITS || best - runner_up < MIN_MARGIN {
-        return None;
-    }
-    find(code)
+    hits
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -573,6 +587,12 @@ mod tests {
         // The bug this guards: `por`/`para`/`como`/`entre` scored Spanish on
         // Portuguese texts, `in`/`is`/`of`/`was` scored English on Dutch. A word
         // two offered languages spell the same cannot tell them apart.
+        //
+        // This only catches words in two marker lists. A marker that is an
+        // everyday word in a language without a list of its own (`que` in
+        // pt/es, `il` in fr, `die`/`als` in nl, `at` in en) is caught by the
+        // per-digest hit guard in
+        // `every_offered_language_is_recognized_from_a_realistic_digest`.
         let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
         for language in LANGUAGES {
             for word in language.markers {
@@ -586,13 +606,27 @@ mod tests {
         }
     }
 
-    /// One realistic digest per offered language, in the shape the app really
-    /// sends and shows: a few bullet lines of news prose. Every language must be
-    /// recognised from its own digest, or the Auto path asks for the wrong
-    /// language and the explicit path reports a mismatch that never happened.
+    /// The review's samples: `que` is the most frequent word in Portuguese and
+    /// Spanish, and it used to be a French marker, so a `que`-heavy digest of
+    /// either scored French (fr 5, pt 2) — and a correct answer in either
+    /// language was reported as a mismatch.
+    const QUE_HEAVY_PT: &str =
+        "- O governo disse que vai cortar gastos e que os juros não sobem.\n\
+        - A Petrobras anunciou que o preço da gasolina cai na semana que vem.\n\
+        - O STF decidiu que a lei é inconstitucional.";
+    const QUE_HEAVY_ES: &str =
+        "- El gobierno anunció que recortará el gasto y que los tipos no subirán.\n\
+        - Repsol afirmó que el precio de la gasolina bajará esta semana.\n\
+        - El Tribunal Supremo decidió que la ley es inconstitucional.";
+
+    /// One realistic digest per offered language — plus the review's two
+    /// `que`-heavy pt/es samples — in the shape the app really sends and shows:
+    /// a few bullet lines of news prose. Every language must be recognised from
+    /// its own digest, or the Auto path asks for the wrong language and the
+    /// explicit path reports a mismatch that never happened.
     #[test]
     fn every_offered_language_is_recognized_from_a_realistic_digest() {
-        let digests: [(&str, &str); 16] = [
+        let digests: &[(&str, &str)] = &[
             (
                 "en",
                 "- The council approved the budget on Tuesday, and the measure will cut fares from spring.\n- Rents in the capital kept rising, with the mayor blaming a shortage of homes.\n- The national railway announced fewer night trains after the strike.",
@@ -657,8 +691,25 @@ mod tests {
                 "el",
                 "- Η κυβέρνηση ενέκρινε τον προϋπολογισμό την Τρίτη και το μέτρο θα μειώσει τα τιμολόγια.\n- Τα ενοίκια συνεχίζουν να αυξάνονται στην Αθήνα, ο δήμος μιλά για κρίση στέγασης.\n- Ο ΟΣΕ ανακοίνωσε λιγότερα νυχτερινά τρένα μετά την απεργία.",
             ),
+            // The two the review ran: `que`-heavy, the shape that used to
+            // score French on Portuguese and Spanish news.
+            ("pt", QUE_HEAVY_PT),
+            ("es", QUE_HEAVY_ES),
         ];
-        for (code, digest) in digests {
+        for &(code, digest) in digests {
+            // The guard the review asked for: a marker that is an everyday word
+            // in another offered language scores that language on every digest
+            // and drags the result toward a wrong answer or "no language
+            // decided". One stray hit is normal — a product name, a loanword —
+            // but more than one means the lists overlap.
+            for (other, count) in marker_hits(digest) {
+                if other != code {
+                    assert!(
+                        count <= 1,
+                        "a {code} digest gives {other} {count} marker hits"
+                    );
+                }
+            }
             assert_eq!(
                 language_of(digest).map(|l| l.code),
                 Some(code),
@@ -674,6 +725,8 @@ mod tests {
     fn a_correct_answer_in_the_previously_misread_languages_is_not_a_mismatch() {
         for (code, digest) in [
             ("pt", digests_pt()),
+            ("pt", QUE_HEAVY_PT),
+            ("es", QUE_HEAVY_ES),
             ("it", digests_it()),
             ("nl", digests_nl()),
             ("da", digests_da()),

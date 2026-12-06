@@ -80,7 +80,11 @@ and the background crawler pushes a Tauri **event** back to the frontend.
   listens for that event and refreshes the timeline/sidebar. The crawler also emits
   `feedlight://refresh-status` (`{ running }`) when any refresh starts and ends;
   [use-refresh-status.ts](../src/lib/hooks/use-refresh-status.ts) follows it (seeded
-  by the `is_refreshing` command) to show "Syncing…".
+  by the `is_refreshing` command) to show "Syncing…". When the first Daily Digest
+  answer ignored the language ask, `generate_digest` emits
+  `feedlight://digest-retry` (`{ asked, asked_name }`) right before its second model
+  call; [DigestView](../src/components/DigestView.tsx) listens for it and shows
+  "Retrying in …" instead of leaving the reader on one longer "Synthesising…".
 
 ---
 

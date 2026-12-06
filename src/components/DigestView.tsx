@@ -37,12 +37,15 @@ export default function DigestView() {
   async function generate() {
     setState({ kind: "loading" });
     setRetrying(null);
-    // Listening before invoking keeps the announcement from being missed.
-    const unlisten = await listen<{ asked: string; asked_name: string }>(
-      "feedlight://digest-retry",
-      (event) => setRetrying(`Retrying in ${event.payload.asked_name}…`),
-    );
+    let unlisten: (() => void) | undefined;
     try {
+      // Listening before invoking keeps the announcement from being missed.
+      // Inside the try: if the listener itself cannot be set up, the catch
+      // below shows the error instead of leaving the view on "Synthesising…".
+      unlisten = await listen<{ asked: string; asked_name: string }>(
+        "feedlight://digest-retry",
+        (event) => setRetrying(`Retrying in ${event.payload.asked_name}…`),
+      );
       const [settings, raw] = await Promise.all([
         getAiSettings(),
         get24hItems(),
@@ -122,7 +125,7 @@ export default function DigestView() {
     } catch (err) {
       setState({ kind: "error", message: String(err) });
     } finally {
-      unlisten();
+      unlisten?.();
     }
   }
 
