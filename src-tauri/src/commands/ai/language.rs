@@ -87,9 +87,10 @@ const LANGUAGES: &[Language] = &[
         // No `le`/`que`: Italian writes its plural article `le`, and `que` is
         // the most frequent word in Portuguese and Spanish, so both used to
         // score French on neighbour texts (a `que`-heavy pt digest: fr 5, pt 2).
+        // No `des` either: it is the German genitive, everyday in news text.
         markers: &[
-            "les", "des", "et", "dans", "pour", "qui", "avec", "une", "est", "sur", "plus",
-            "comme", "cette", "leur", "ces",
+            "les", "et", "dans", "pour", "qui", "avec", "une", "est", "sur", "plus", "comme",
+            "cette", "leur", "ces",
         ],
         script: None,
     },
@@ -121,10 +122,12 @@ const LANGUAGES: &[Language] = &[
         code: "pt",
         name: "Portuguese",
         native: "Português",
-        // No `como`/`entre`: Spanish and French use the same words.
+        // No `como`/`entre`: Spanish and French use the same words. No `sua`:
+        // Italian writes it too ("la sua riforma") and it used to score an
+        // Italian digest as Portuguese. No `mais`: French writes it too.
         markers: &[
-            "não", "é", "uma", "mais", "seu", "sua", "esse", "quando", "também", "muito", "você",
-            "são", "estão", "isso", "essa", "então", "porque",
+            "não", "é", "uma", "seu", "esse", "quando", "também", "muito", "você", "são", "estão",
+            "isso", "essa", "então", "porque",
         ],
         script: None,
     },
@@ -465,6 +468,18 @@ mod tests {
     fn a_single_marker_hit_is_not_called_a_language() {
         // "und" could be a name, a headline, or part of a product.
         assert_eq!(language_of("Und tschüss").map(|l| l.code), None);
+    }
+
+    #[test]
+    fn an_italian_digest_built_on_sua_is_not_called_portuguese() {
+        // The review's example: `sua` is everyday Italian ("la sua riforma")
+        // and used to score Portuguese four times on this text. pt's é (acute)
+        // is a different character than it's è (grave), so without `sua` no
+        // language has evidence — "no language decided" is the safe answer.
+        let text = "- Il premier ha difeso la sua riforma, ma la sua maggioranza è divisa.\n\
+                    - La Juventus perde la sua imbattibilità.\n\
+                    - Il sindaco presenta la sua giunta.";
+        assert_eq!(language_of(text).map(|l| l.code), None);
     }
 
     #[test]
