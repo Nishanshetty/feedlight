@@ -47,7 +47,7 @@ import {
   onIssueChange,
   onSavedChange,
 } from "../lib/app-events";
-import type { IssuePick } from "../lib/newsletter";
+import { isShareable, type IssuePick } from "../lib/newsletter";
 import { buildNoteBody, obsidianOpenUrl } from "../lib/obsidian-note";
 import {
   findObsidianNote,
@@ -1812,10 +1812,11 @@ export default function ArticlePane({
     };
   }, [url, isYT, itemId, content]);
 
-  // Whether this item comes from a feed (only those can be saved here or
-  // added to the newsletter) and whether it's saved, kept in step with the
-  // timeline and Saved view, which can change it while the reader is open.
+  // Whether this item comes from a feed (only those save here by starring),
+  // whether it may go in the newsletter, and whether it's saved, kept in step
+  // with the timeline and Saved view, which can change it while it's open.
   const [feedArticle, setFeedArticle] = useState(false);
+  const [itemShareable, setItemShareable] = useState(false);
   useEffect(() => {
     if (!itemId) return;
     let stale = false;
@@ -1823,6 +1824,7 @@ export default function ArticlePane({
       .then((state) => {
         if (stale) return;
         setFeedArticle(state.feedArticle);
+        setItemShareable(state.shareable);
         setIsSaved(state.saved);
       })
       .catch(() => {});
@@ -1835,13 +1837,19 @@ export default function ArticlePane({
     };
   }, [itemId]);
 
+  // The newsletter takes feed articles and web pages opened with ⌘L, never
+  // PDFs or other local files. An unsaved ⌘L page has no item yet: adding it
+  // to the issue saves it first (pickItemId is then its new Saved item).
+  const shareable = itemId ? itemShareable : isShareable(true, url);
+  const pickItemId = itemId ?? savedItemId;
+
   // This article's pick in the newsletter draft, if any.
   const [issuePick, setIssuePick] = useState<IssuePick | null>(null);
   useEffect(() => {
-    if (!itemId || !feedArticle) return;
+    if (!pickItemId || !shareable) return;
     let stale = false;
     const load = () =>
-      getDraftPickFor(itemId)
+      getDraftPickFor(pickItemId)
         .then((pick) => {
           if (!stale) setIssuePick(pick);
         })
@@ -1852,7 +1860,7 @@ export default function ArticlePane({
       stale = true;
       stop();
     };
-  }, [itemId, feedArticle]);
+  }, [pickItemId, shareable]);
 
   // Track whether this external article is already saved (and its item id)
   useEffect(() => {
@@ -2577,6 +2585,28 @@ export default function ArticlePane({
         }
       : undefined;
 
+  /** Saves this ⌘L page to Saved, with its text; returns the new item's id. */
+  async function saveExternal(): Promise<string> {
+    const savedContent =
+      result.state === "ok"
+        ? {
+            title: result.title,
+            byline: result.byline,
+            siteName: result.siteName,
+            content: result.content,
+          }
+        : null;
+    const id = await saveExternalArticle({
+      url,
+      title: result.state === "ok" ? result.title : title,
+      content: savedContent,
+    });
+    setSavedItemId(id); // makes the tag bar available now that it's a real item
+    setIsSaved(true);
+    queueObsidianSync(id);
+    return id;
+  }
+
   async function handleToggleSave() {
     const next = !isSaved;
     setIsSaved(next); // optimistic
@@ -2603,22 +2633,7 @@ export default function ArticlePane({
     }
     try {
       if (next) {
-        const savedContent =
-          result.state === "ok"
-            ? {
-                title: result.title,
-                byline: result.byline,
-                siteName: result.siteName,
-                content: result.content,
-              }
-            : null;
-        const id = await saveExternalArticle({
-          url,
-          title: result.state === "ok" ? result.title : title,
-          content: savedContent,
-        });
-        setSavedItemId(id); // makes the tag bar available now that it's a real item
-        queueObsidianSync(id);
+        await saveExternal();
       } else {
         await removeSavedArticleByUrl(url);
         setSavedItemId(null);
@@ -2637,12 +2652,13 @@ export default function ArticlePane({
       : undefined;
 
   const issueControls: IssueControls | undefined =
-    itemId && feedArticle
+    shareable && (itemId || result.state === "ok")
       ? {
           pick: issuePick,
           quotes: highlights.map((h) => h.quote),
           onAdd: () => {
-            addPick(itemId)
+            (pickItemId ? Promise.resolve(pickItemId) : saveExternal())
+              .then((id) => addPick(id))
               .then((pick) => {
                 setIssuePick(pick);
                 announceIssueChanged();

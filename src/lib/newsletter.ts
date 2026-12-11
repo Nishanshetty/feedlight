@@ -47,6 +47,36 @@ export type Suggestion = {
 };
 
 export const FEEDLIGHT_URL = "https://feedlight.app";
+
+/**
+ * Whether an item may go in a newsletter: any feed article, and pages opened
+ * with ⌘L (the Saved feed) when they're web pages. PDFs and other local files
+ * never: they can be personal.
+ */
+export function isShareable(
+  fromSavedFeed: boolean,
+  link: string | null,
+): boolean {
+  return !fromSavedFeed || isWebLink(link);
+}
+
+/**
+ * The source shown for a pick: the feed's title, or for a page opened with
+ * ⌘L the site's domain ("paulgraham.com") rather than the internal "Saved".
+ */
+export function pickSource(
+  fromSavedFeed: boolean,
+  feedTitle: string | null,
+  link: string | null,
+): string | null {
+  if (!fromSavedFeed) return feedTitle;
+  if (!link) return null;
+  try {
+    return new URL(link).hostname.replace(/^www\./, "") || null;
+  } catch {
+    return null;
+  }
+}
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** "Issue #12 · Dec 5" */

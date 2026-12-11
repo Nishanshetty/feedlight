@@ -280,7 +280,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
 | [date-range.ts](../src/lib/date-range.ts) | Timeline date-range filters |
 | [highlight-anchor.ts](../src/lib/highlight-anchor.ts) | Text-quote anchoring/re-anchoring for highlights |
 | [obsidian-note.ts](../src/lib/obsidian-note.ts) | Builds a note's frontmatter and managed markdown (also used by the "Copy" buttons) |
-| [newsletter.ts](../src/lib/newsletter.ts) | Weekly newsletter types and pure, tested helpers: default issue title, where suggestions start (the last published issue), featured/rest ordering, move up/down, and the Markdown builder |
+| [newsletter.ts](../src/lib/newsletter.ts) | Weekly newsletter types and pure, tested helpers: what may be shared (`isShareable`), a pick's source (`pickSource`), default issue title, where suggestions start (the last published issue), featured/rest ordering, move up/down, and the Markdown builder |
 | [app-events.ts](../src/lib/app-events.ts) | Window events so views stay in step: `announceSaved` / `onSavedChange` (reader, timeline, Saved view) and `announceIssueChanged` / `onIssueChange` (reader, Newsletter view, sidebar pick count) |
 | [obsidian-sync.ts](../src/lib/obsidian-sync.ts) | Automatic Obsidian sync: on when a vault folder is set; covers saved or highlighted items; `queueObsidianSync` debounces per item |
 | [hooks/use-feed-refresh.ts](../src/lib/hooks/use-feed-refresh.ts) | Subscribes to `feedlight://feeds-refreshed` |
@@ -322,7 +322,7 @@ plus [SavedView](../src/components/SavedView.tsx), [HighlightsView](../src/compo
 | Resume reading | `ArticlePane` scroll → `item_states.read_progress` | — |
 | Text-to-speech | `ArticlePane` (system) | `tts::synthesize_speech`, `list_tts_voices` (google) |
 | AI key points / chat / discover | `ArticlePane`, `DiscoverView`, `DigestView` | `ai::*` |
-| Weekly newsletter | "Add to issue" in `ArticlePane` (`IssueButton`); `NewsletterView` (draft, picks, suggestions, preview, copy as rich text / Markdown, publish, past issues); `newsletter.ts`; issue functions in `db.ts` (feed articles only, never the `__saved__` feed; suggestions are saves since `starred_at` or highlights since the last published issue) | `ai::newsletter_intro` (optional intro from the picks' one-liners) |
+| Weekly newsletter | "Add to issue" in `ArticlePane` (`IssueButton`); `NewsletterView` (draft, picks, suggestions, preview, copy as rich text / Markdown, publish, past issues); `newsletter.ts`; issue functions in `db.ts` (feed articles and ⌘L web pages, never PDFs or other local files: `isShareable`; a ⌘L page is saved first when added; its source is the site's domain via `pickSource`; suggestions are saves since `starred_at` or highlights since the last published issue) | `ai::newsletter_intro` (optional intro from the picks' one-liners) |
 | Highlights | `ArticlePane`, `HighlightsView`, `highlight-anchor` | — |
 | Obsidian sync | `obsidian-sync`, `obsidian-note`; triggers in `ArticlePane`, `HighlightsView`, `TimelineList`; backfill in `SettingsPage` | `export::sync_note`, `export::find_note` |
 | Saved (feed items + external) | `SavedView`, `ArticlePane`, `db` (`__saved__` feed) | — |

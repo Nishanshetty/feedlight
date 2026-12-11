@@ -2,6 +2,8 @@ import Database from "@tauri-apps/plugin-sql";
 import { v4 as uuidv4 } from "uuid";
 import {
   defaultIssueTitle,
+  isShareable,
+  pickSource,
   swapPositions,
   type Issue,
   type IssuePick,
@@ -457,15 +459,18 @@ export async function upsertItemState(
 }
 
 /**
- * Whether an item comes from a feed (rather than the ⌘L Saved feed) and
- * whether it's saved (starred).
+ * Whether an item comes from a feed (rather than the ⌘L Saved feed), whether
+ * it's saved (starred), and whether it may go in the newsletter (feed
+ * articles and ⌘L web pages, never PDFs).
  */
 export async function getItemSaveState(
   itemId: string,
-): Promise<{ feedArticle: boolean; saved: boolean }> {
+): Promise<{ feedArticle: boolean; saved: boolean; shareable: boolean }> {
   const db = await getDb();
-  const rows = await db.select<Array<{ feed_id: string; is_starred: number }>>(
-    `SELECT fi.feed_id, COALESCE(ist.is_starred, 0) AS is_starred
+  const rows = await db.select<
+    Array<{ feed_id: string; link: string | null; is_starred: number }>
+  >(
+    `SELECT fi.feed_id, fi.link, COALESCE(ist.is_starred, 0) AS is_starred
        FROM feed_items fi LEFT JOIN item_states ist ON ist.item_id = fi.id
       WHERE fi.id = $1`,
     [itemId],
@@ -474,6 +479,7 @@ export async function getItemSaveState(
   return {
     feedArticle: !!row && row.feed_id !== SAVED_FEED_ID,
     saved: row?.is_starred === 1,
+    shareable: !!row && isShareable(row.feed_id === SAVED_FEED_ID, row.link),
   };
 }
 
@@ -610,8 +616,8 @@ export async function getAllHighlights(): Promise<HighlightWithArticle[]> {
 // ─── Weekly newsletter ────────────────────────────────────────────────────────
 // Issues are numbered; at most one is a draft (a unique index enforces it).
 // Picks snapshot the article's title, link and source, so published issues
-// survive pruning and unsubscribing. Only feed articles can be picked: pages
-// and PDFs opened with ⌘L (the Saved feed) can be personal files.
+// survive pruning and unsubscribing. Feed articles and web pages opened with
+// ⌘L can be picked; PDFs and other local files can't (see isShareable).
 
 type IssueRow = Omit<Issue, "status"> & { status: string };
 type PickRow = Omit<IssuePick, "featured"> & { featured: number };
@@ -726,18 +732,34 @@ export async function getDraftPickFor(
   return rows[0] ? toPick(rows[0]) : null;
 }
 
-/** Adds a feed article to the current draft (a no-op if it's already in). */
+/**
+ * Adds an article to the current draft (a no-op if it's already in): a feed
+ * article, or a web page opened with ⌘L. PDFs and other files are refused.
+ */
 export async function addPick(itemId: string): Promise<IssuePick> {
   const db = await getDb();
-  const [article] = await db.select<
-    Array<{ title: string | null; link: string | null; source: string | null }>
+  const [row] = await db.select<
+    Array<{
+      feed_id: string;
+      title: string | null;
+      link: string | null;
+      feed_title: string | null;
+    }>
   >(
-    `SELECT fi.title, fi.link, f.title AS source
+    `SELECT fi.feed_id, fi.title, fi.link, f.title AS feed_title
        FROM feed_items fi JOIN feeds f ON f.id = fi.feed_id
-      WHERE fi.id = $1 AND fi.feed_id <> $2`,
-    [itemId, SAVED_FEED_ID],
+      WHERE fi.id = $1`,
+    [itemId],
   );
-  if (!article) throw new Error("Only articles from your feeds can be added.");
+  const fromSavedFeed = row?.feed_id === SAVED_FEED_ID;
+  if (!row || !isShareable(fromSavedFeed, row.link)) {
+    throw new Error("PDFs and other files can't be added to the newsletter.");
+  }
+  const article = {
+    title: row.title,
+    link: row.link,
+    source: pickSource(fromSavedFeed, row.feed_title, row.link),
+  };
   const issue = await getOrCreateDraft();
   await db.execute(
     `INSERT INTO newsletter_picks (id, issue_id, item_id, position, title, link, source)
@@ -803,15 +825,16 @@ export async function movePick(
 }
 
 /**
- * Feed articles saved or highlighted since `since` that aren't in the draft
- * yet: candidates the user can add with one click. Newest activity first.
+ * Articles saved or highlighted since `since` that aren't in the draft yet:
+ * candidates the user can add with one click. Feed articles and ⌘L web pages,
+ * never PDFs. Newest activity first.
  */
 export async function getNewsletterSuggestions(
   since: string,
 ): Promise<Suggestion[]> {
   const db = await getDb();
-  return db.select<Suggestion[]>(
-    `SELECT fi.id AS item_id, fi.title, fi.link, f.title AS feed_title,
+  const rows = await db.select<Array<Suggestion & { feed_id: string }>>(
+    `SELECT fi.id AS item_id, fi.feed_id, fi.title, fi.link, f.title AS feed_title,
             CASE WHEN ist.is_starred = 1 THEN ist.starred_at END AS saved_at,
             (SELECT COUNT(*) FROM highlights h WHERE h.item_id = fi.id) AS highlight_count,
             MAX(COALESCE(CASE WHEN ist.is_starred = 1 THEN ist.starred_at END, ''),
@@ -820,7 +843,7 @@ export async function getNewsletterSuggestions(
        FROM feed_items fi
        JOIN feeds f ON f.id = fi.feed_id
        LEFT JOIN item_states ist ON ist.item_id = fi.id
-      WHERE fi.feed_id <> $2
+      WHERE (fi.feed_id <> $2 OR fi.link LIKE 'http://%' OR fi.link LIKE 'https://%')
         AND ((ist.is_starred = 1 AND ist.starred_at >= $1)
              OR EXISTS (SELECT 1 FROM highlights h
                          WHERE h.item_id = fi.id AND h.created_at >= $1))
@@ -831,6 +854,13 @@ export async function getNewsletterSuggestions(
       LIMIT 50`,
     [since, SAVED_FEED_ID],
   );
+  // The SQL LIKE is a pre-filter; isShareable is the rule.
+  return rows
+    .filter((r) => isShareable(r.feed_id === SAVED_FEED_ID, r.link))
+    .map(({ feed_id, ...r }) => ({
+      ...r,
+      feed_title: pickSource(feed_id === SAVED_FEED_ID, r.feed_title, r.link),
+    }));
 }
 
 export type ArchivedContent = {

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildIssueMarkdown,
   defaultIssueTitle,
+  isShareable,
+  pickSource,
   orderPicks,
   suggestionsSince,
   swapPositions,
@@ -32,6 +34,31 @@ describe("defaultIssueTitle", () => {
     expect(defaultIssueTitle(12, new Date("2026-12-05T12:00:00Z"))).toBe(
       "Issue #12 · Dec 5",
     );
+  });
+});
+
+describe("isShareable", () => {
+  it("allows feed articles and web pages opened with ⌘L, never local files", () => {
+    expect(isShareable(false, "https://a.example/post")).toBe(true);
+    expect(isShareable(false, null)).toBe(true);
+    expect(isShareable(true, "https://paulgraham.com/earn.html")).toBe(true);
+    expect(isShareable(true, "http://example.com/")).toBe(true);
+    expect(isShareable(true, "/Users/me/Downloads/statement.pdf")).toBe(false);
+    expect(isShareable(true, "file:///Users/me/a.pdf")).toBe(false);
+    expect(isShareable(true, null)).toBe(false);
+  });
+});
+
+describe("pickSource", () => {
+  it("names feed articles by their feed and ⌘L pages by their site", () => {
+    expect(pickSource(false, "Alpha Blog", "https://a.example/1")).toBe(
+      "Alpha Blog",
+    );
+    expect(
+      pickSource(true, "Saved", "https://www.paulgraham.com/earn.html"),
+    ).toBe("paulgraham.com");
+    expect(pickSource(true, "Saved", "not a url")).toBeNull();
+    expect(pickSource(true, "Saved", null)).toBeNull();
   });
 });
 
