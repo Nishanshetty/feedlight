@@ -1,6 +1,6 @@
 [package]
 name = "feedlight-mcp"
-version = "0.3.3"
+version = "0.3.4"
 description = "Read-only MCP server that lets AI assistants read your Feedlight library."
 authors = ["Nishan Shetty"]
 edition = "2021"
