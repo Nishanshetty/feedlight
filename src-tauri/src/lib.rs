@@ -62,6 +62,7 @@ pub fn run() {
             commands::tts::synthesize_speech_system,
             commands::ai::list_local_models,
             commands::ai::check_gemini,
+            commands::ai::list_gemini_models,
             commands::ai::chat_article,
             commands::ai::suggest_questions,
             commands::ai::key_takeaways,

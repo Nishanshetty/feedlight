@@ -82,6 +82,12 @@ pub async fn check_gemini(config: AiConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Lists the Gemini models the saved key can use, for the Settings picker.
+#[tauri::command]
+pub async fn list_gemini_models() -> Result<Vec<gemini::GeminiModel>, String> {
+    gemini::list_models().await
+}
+
 #[tauri::command]
 pub async fn chat_article(
     config: AiConfig,
