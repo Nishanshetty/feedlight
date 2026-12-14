@@ -68,16 +68,16 @@ fn map_send_error(e: reqwest::Error, what: &str) -> String {
         return format!("Timed out fetching {what}");
     }
     if e.is_redirect() {
-        if let Some(inner) = std::error::Error::source(&e) {
-            return format!("Failed to fetch {what}: {inner}");
-        }
+        return format!("Failed to fetch {what}: {}", source_chain_message(&e));
     }
     format!("Failed to fetch {what}: {e}")
 }
 
 /// Resolve the UA to use: prefer the WebView's own UA (a realistic
-/// Safari/WebKit string that bot protection typically lets through), fall
-/// back to the pinned Chrome constant when none is given or it is blank.
+/// Safari/WebKit string that bot protection typically lets through — a
+/// deliberate user decision to send it for *all* fetches, not just blocked
+/// sites), fall back to the pinned Chrome constant when none is given or it
+/// is blank.
 fn resolve_user_agent(user_agent: Option<&str>) -> &str {
     user_agent
         .filter(|ua| !ua.is_empty())
@@ -93,11 +93,35 @@ fn build_client(user_agent: Option<&str>, what: &'static str) -> Result<reqwest:
         .map_err(|e| e.to_string())
 }
 
-/// Decodes an HTML body like `reqwest::text()` does: invalid bytes become
-/// U+FFFD instead of failing the fetch — sites that don't send UTF-8 (or a
-/// single corrupted byte) must still render.
-fn decode_response_text(bytes: Vec<u8>) -> String {
-    String::from_utf8_lossy(&bytes).into_owned()
+/// Decodes an HTML body. UTF-8 passes through unchanged; bodies that are not
+/// valid UTF-8 get a documented Windows-1252 heuristic instead of turning
+/// into U+FFFD mush or failing the fetch: most legacy European pages declare
+/// ISO-8859-1 but emit cp1252 punctuation, so map 0x80–0x9F through the
+/// cp1252 table (undefined slots → U+FFFD) and 0xA0–0xFF as Latin-1.
+fn decode_response_text(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    const CP1252_HIGH: [char; 32] = [
+        '€', '\u{fffd}', '‚', '€', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{fffd}', 'Ž',
+        '\u{fffd}', '\u{fffd}', '’', '‘', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
+        '\u{fffd}', 'ž', 'Ÿ',
+    ];
+    bytes
+        .iter()
+        .map(|b| match b {
+            0x00..=0x7f | 0xa0..=0xff => *b as char,
+            _ => CP1252_HIGH[(*b - 0x80) as usize],
+        })
+        .collect()
+}
+
+/// reqwest hides the underlying cause behind generic Display text for
+/// connect/redirect/timeout/body errors; surface the first source instead.
+fn source_chain_message(e: &(dyn std::error::Error + 'static)) -> String {
+    std::error::Error::source(e)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| e.to_string())
 }
 
 fn is_blocked_status(status: reqwest::StatusCode) -> bool {
@@ -118,7 +142,7 @@ async fn read_capped(response: &mut reqwest::Response, what: &str) -> Result<Vec
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| format!("Failed to read {what}: {e}"))?
+        .map_err(|e| format!("Failed to read {what}: {}", source_chain_message(&e)))?
     {
         bytes.extend_from_slice(&chunk);
         if bytes.len() > MAX_BODY_BYTES {
@@ -211,7 +235,7 @@ pub async fn fetch_article_html(url: String, user_agent: Option<String>) -> Resu
 
     let bytes = read_capped(&mut response, "Article").await?;
 
-    Ok(decode_response_text(bytes))
+    Ok(decode_response_text(&bytes))
 }
 
 #[derive(serde::Serialize)]
@@ -342,11 +366,38 @@ mod tests {
     }
 
     #[test]
-    fn non_utf8_bodies_decode_with_replacement_char() {
-        // 0xFC is "ü" in ISO-8859-1 — invalid UTF-8 must not fail the fetch.
-        let decoded = decode_response_text(vec![b'M', b'\xfc', 0xff]);
-        assert_eq!(decoded, "M\u{fffd}\u{fffd}");
-        assert!(decoded.contains('M'));
+    fn non_utf8_bodies_use_the_windows1252_heuristic() {
+        // 0xFC = "ü" in Latin-1/cp1252; 0x93 = " (cp1252 curly quote);
+        // 0x81 undefined in cp1252 -> U+FFFD; UTF-8 passes through.
+        assert_eq!(decode_response_text(b"M\xfc\x93ler"), "M\u{fc}\u{201c}ler");
+        assert_eq!(decode_response_text(b"\x81"), "\u{fffd}");
+        assert_eq!(decode_response_text("Müller".as_bytes()), "Müller");
+    }
+
+    #[test]
+    fn source_chain_message_prefers_the_cause() {
+        #[derive(Debug)]
+        struct Inner;
+        impl std::fmt::Display for Inner {
+            fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "connection reset")
+            }
+        }
+        impl std::error::Error for Inner {}
+
+        #[derive(Debug)]
+        struct Outer(Inner);
+        impl std::fmt::Display for Outer {
+            fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "generic wrapper")
+            }
+        }
+        impl std::error::Error for Outer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        assert_eq!(source_chain_message(&Outer(Inner)), "connection reset");
     }
 
     /// Runs `f` against a one-shot raw-HTTP server on 127.0.0.1. The clients
@@ -405,12 +456,14 @@ mod tests {
     }
 
     #[test]
-    fn read_capped_rejects_oversized_bodies() {
-        // The pure acceptance rule behind the Content-Length pre-check.
+    fn content_length_cap_rule() {
         assert!(content_length_over_cap(Some(MAX_BODY_BYTES as u64 + 1)));
         assert!(!content_length_over_cap(Some(MAX_BODY_BYTES as u64)));
         assert!(!content_length_over_cap(None));
+    }
 
+    #[test]
+    fn read_capped_rejects_oversized_bodies() {
         with_test_server(
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
