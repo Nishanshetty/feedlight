@@ -1,11 +1,15 @@
 use std::net::IpAddr;
 use url::Url;
 
-/// User-Agent for article and image fetches.
+/// Fallback User-Agent for article and image fetches, used when the WebView
+/// does not provide its own (it normally does — the frontend passes
+/// `navigator.userAgent`, which is a Safari/WebKit UA that TollBit/heise
+/// let through in curl tests).
 ///
 /// Keep this a *current* Chrome version: heise.de runs a TollBit/Varnish rule
 /// that hard-blocks the old UA `Chrome/124.0.0.0` (307 -> tollbit.heise.de ->
-/// 402). Do not downgrade it without testing heise.de again.
+/// 402). Do not downgrade it without testing heise.de again. The 402/tollbit
+/// block fallback stays as a safety net for whatever UA actually arrives.
 ///
 /// Bumping: every few months (a few Chrome majors behind current), update the
 /// version here and in `user_agent_chrome_is_recent_enough_for_tollbit_sites`'s
@@ -64,9 +68,18 @@ fn map_send_error(e: reqwest::Error, what: &str) -> String {
     format!("Failed to fetch {what}: {e}")
 }
 
-fn build_client() -> Result<reqwest::Client, String> {
+/// Resolve the UA to use: prefer the WebView's own UA (a realistic
+/// Safari/WebKit string that bot protection typically lets through), fall
+/// back to the pinned Chrome constant when none is given or it is blank.
+fn resolve_user_agent(user_agent: Option<&str>) -> &str {
+    user_agent
+        .filter(|ua| !ua.is_empty())
+        .unwrap_or(BROWSER_USER_AGENT)
+}
+
+fn build_client(user_agent: Option<&str>) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent(BROWSER_USER_AGENT)
+        .user_agent(resolve_user_agent(user_agent))
         .timeout(REQUEST_TIMEOUT)
         .redirect(redirect_policy())
         .build()
@@ -162,10 +175,10 @@ fn validate_url(raw: &str) -> Result<(), String> {
 /// Fetches raw HTML from the given URL, bypassing CORS restrictions in the WebView.
 /// The frontend processes the HTML with @mozilla/readability for clean article extraction.
 #[tauri::command]
-pub async fn fetch_article_html(url: String) -> Result<String, String> {
+pub async fn fetch_article_html(url: String, user_agent: Option<String>) -> Result<String, String> {
     validate_url(&url)?;
 
-    let client = build_client()?;
+    let client = build_client(user_agent.as_deref())?;
 
     let mut response = client
         .get(&url)
@@ -195,12 +208,15 @@ pub struct ImageData {
 /// Fetches an image and returns it base64-encoded, bypassing CORS so the
 /// frontend can draw it to a canvas without tainting it.
 #[tauri::command]
-pub async fn fetch_image_base64(url: String) -> Result<ImageData, String> {
+pub async fn fetch_image_base64(
+    url: String,
+    user_agent: Option<String>,
+) -> Result<ImageData, String> {
     use base64::Engine as _;
 
     validate_url(&url)?;
 
-    let client = build_client()?;
+    let client = build_client(user_agent.as_deref())?;
 
     let mut response = client
         .get(&url)
@@ -297,6 +313,16 @@ mod tests {
         assert!(is_blocked_status(reqwest::StatusCode::PAYMENT_REQUIRED));
         assert!(!is_blocked_status(reqwest::StatusCode::FORBIDDEN));
         assert!(!is_blocked_status(reqwest::StatusCode::NOT_FOUND));
+    }
+
+    #[test]
+    fn resolve_user_agent_prefers_webview_ua_and_falls_back() {
+        assert_eq!(
+            resolve_user_agent(Some("Mozilla/5.0 (Macintosh...) Safari/605.1.15")),
+            "Mozilla/5.0 (Macintosh...) Safari/605.1.15"
+        );
+        assert_eq!(resolve_user_agent(None), BROWSER_USER_AGENT);
+        assert_eq!(resolve_user_agent(Some("")), BROWSER_USER_AGENT);
     }
 
     #[test]
