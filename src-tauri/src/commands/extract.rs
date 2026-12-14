@@ -1,6 +1,15 @@
 use std::net::IpAddr;
 use url::Url;
 
+/// User-Agent for article and image fetches.
+///
+/// Keep this a *current* Chrome version: heise.de runs a TollBit/Varnish rule
+/// that hard-blocks the old UA `Chrome/124.0.0.0` (307 -> tollbit.heise.de ->
+/// 402). Do not downgrade it without testing heise.de again.
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+     AppleWebKit/537.36 (KHTML, like Gecko) \
+     Chrome/131.0.0.0 Safari/537.36";
+
 fn is_private_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(ipv4) => {
@@ -67,11 +76,7 @@ pub async fn fetch_article_html(url: String) -> Result<String, String> {
     validate_url(&url)?;
 
     let client = reqwest::Client::builder()
-        .user_agent(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
-             AppleWebKit/537.36 (KHTML, like Gecko) \
-             Chrome/124.0.0.0 Safari/537.36",
-        )
+        .user_agent(BROWSER_USER_AGENT)
         .redirect(reqwest::redirect::Policy::limited(5))
         .build()
         .map_err(|e| e.to_string())?;
@@ -107,11 +112,7 @@ pub async fn fetch_image_base64(url: String) -> Result<ImageData, String> {
     validate_url(&url)?;
 
     let client = reqwest::Client::builder()
-        .user_agent(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
-             AppleWebKit/537.36 (KHTML, like Gecko) \
-             Chrome/124.0.0.0 Safari/537.36",
-        )
+        .user_agent(BROWSER_USER_AGENT)
         .redirect(reqwest::redirect::Policy::limited(5))
         .timeout(std::time::Duration::from_secs(15))
         .build()
@@ -152,6 +153,14 @@ pub async fn fetch_image_base64(url: String) -> Result<ImageData, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_agent_avoids_the_tollbit_blocked_chrome_124_string() {
+        assert!(
+            !BROWSER_USER_AGENT.contains("Chrome/124.0.0.0"),
+            "heise.de/TollBit blocks exactly Chrome/124.0.0.0; keep a current UA"
+        );
+    }
 
     #[test]
     fn accepts_plain_http_and_https_urls() {
