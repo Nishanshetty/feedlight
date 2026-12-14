@@ -21,8 +21,7 @@ const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 /// Friendly message for the case where the site rejects our fetch attempt
 /// outright, e.g. heise.de's TollBit rule or other paywall/bot protection.
-const BLOCKED_MESSAGE: &str = "Site blocked the article fetch (paywall or bot \
-     protection, e.g. TollBit on heise.de)";
+const BLOCKED_MESSAGE: &str = "Site blocked the article fetch (paywall or bot protection)";
 
 fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
