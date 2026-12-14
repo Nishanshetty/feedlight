@@ -8,40 +8,60 @@ use url::Url;
 /// 402). Do not downgrade it without testing heise.de again.
 ///
 /// Bumping: every few months (a few Chrome majors behind current), update the
-/// version here and in `user_agent_stays_current`'s expectation. Deriving it
-/// from the build machine's Chrome (build.rs) was rejected: CI and machines
-/// without Chrome would silently bake in stale or missing versions.
+/// version here and in `user_agent_chrome_is_recent_enough_for_tollbit_sites`'s
+/// expectation. Deriving it from the build machine's Chrome (build.rs) was
+/// rejected: CI and machines without Chrome would silently bake in stale or
+/// missing versions.
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
      AppleWebKit/537.36 (KHTML, like Gecko) \
      Chrome/131.0.0.0 Safari/537.36";
 
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_REDIRECTS: usize = 5;
-const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 /// Friendly message for the case where the site rejects our fetch attempt
 /// outright, e.g. heise.de's TollBit rule or other paywall/bot protection.
 const BLOCKED_MESSAGE: &str = "Site blocked the article fetch (paywall or bot protection)";
 
+/// True if this host looks like a TollBit paywall host (`tollbit.`-prefixed
+/// subdomains of anything, or hosts on tollbit.com itself).
+fn is_tollbit_host(host: &str) -> bool {
+    host.starts_with("tollbit.") || host.ends_with(".tollbit.com") || host == "tollbit.com"
+}
+
+/// Validates a redirect hop. Re-validate every hop: a 302 to a local/LAN
+/// address must not slip past the check done on the initial URL (SSRF), and
+/// TollBit hosts mean the article is blocked.
+fn check_redirect(url: &Url) -> Result<(), String> {
+    if url.host_str().is_some_and(is_tollbit_host) {
+        return Err(BLOCKED_MESSAGE.to_string());
+    }
+    validate_url(url.as_str())
+}
+
 fn redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECTS {
+    reqwest::redirect::Policy::custom(|attempt| {
+        // `previous()` includes the initial URL, so this mirrors `Policy::limited`.
+        if attempt.previous().len() > MAX_REDIRECTS {
             return attempt.error(format!("Too many redirects ({MAX_REDIRECTS})"));
         }
-        // Re-validate every hop: a 302 to a local/LAN address must not slip
-        // past the check done on the initial URL (SSRF).
-        if let Err(e) = validate_url(attempt.url().as_str()) {
-            return attempt.error(format!("Redirect to blocked target: {e}"));
-        }
-        if attempt
-            .url()
-            .host_str()
-            .is_some_and(|h| h.contains("tollbit"))
-        {
-            return attempt.error(BLOCKED_MESSAGE.to_string());
+        if let Err(e) = check_redirect(attempt.url()) {
+            return attempt.error(e);
         }
         attempt.follow()
     })
+}
+
+/// reqwest's Display for redirect errors hides the policy's message, so pull
+/// it out of the source chain when `is_redirect()` is set.
+fn map_send_error(e: reqwest::Error, what: &str) -> String {
+    if e.is_redirect() {
+        if let Some(inner) = std::error::Error::source(&e) {
+            return format!("Failed to fetch {what}: {inner}");
+        }
+    }
+    format!("Failed to fetch {what}: {e}")
 }
 
 fn build_client() -> Result<reqwest::Client, String> {
@@ -55,6 +75,29 @@ fn build_client() -> Result<reqwest::Client, String> {
 
 fn is_blocked_status(status: reqwest::StatusCode) -> bool {
     status == reqwest::StatusCode::PAYMENT_REQUIRED
+}
+
+/// Streaming read with a running cap, so a lying Content-Length can't blow
+/// up memory.
+async fn read_capped(response: &mut reqwest::Response, what: &str) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_BODY_BYTES as u64)
+    {
+        return Err(format!("{what} too large"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed to read {what}: {e}"))?
+    {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > MAX_BODY_BYTES {
+            return Err(format!("{what} too large"));
+        }
+    }
+    Ok(bytes)
 }
 
 fn is_private_ip(ip: &IpAddr) -> bool {
@@ -124,11 +167,11 @@ pub async fn fetch_article_html(url: String) -> Result<String, String> {
 
     let client = build_client()?;
 
-    let response = client
+    let mut response = client
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Failed to fetch article: {e}"))?;
+        .map_err(|e| map_send_error(e, "article"))?;
 
     if is_blocked_status(response.status()) {
         return Err(BLOCKED_MESSAGE.to_string());
@@ -138,10 +181,9 @@ pub async fn fetch_article_html(url: String) -> Result<String, String> {
         return Err(format!("Server returned HTTP {}", response.status()));
     }
 
-    response
-        .text()
-        .await
-        .map_err(|e| format!("Failed to read response: {e}"))
+    let bytes = read_capped(&mut response, "Article").await?;
+
+    String::from_utf8(bytes).map_err(|e| format!("Failed to read response: {e}"))
 }
 
 #[derive(serde::Serialize)]
@@ -164,7 +206,7 @@ pub async fn fetch_image_base64(url: String) -> Result<ImageData, String> {
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Failed to fetch image: {e}"))?;
+        .map_err(|e| map_send_error(e, "image"))?;
 
     if is_blocked_status(response.status()) {
         return Err(BLOCKED_MESSAGE.to_string());
@@ -181,26 +223,7 @@ pub async fn fetch_image_base64(url: String) -> Result<ImageData, String> {
         .unwrap_or("image/jpeg")
         .to_string();
 
-    // Reject oversized responses before buffering; then stream with a
-    // running cap so a lying Content-Length can't blow up memory.
-    if response
-        .content_length()
-        .is_some_and(|len| len > MAX_IMAGE_BYTES as u64)
-    {
-        return Err("Image too large".to_string());
-    }
-
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| format!("Failed to read image: {e}"))?
-    {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return Err("Image too large".to_string());
-        }
-    }
+    let bytes = read_capped(&mut response, "Image").await?;
 
     Ok(ImageData {
         mime,
@@ -226,6 +249,54 @@ mod tests {
             major >= 131,
             "Chrome major {major} too old; heise.de/TollBit blocks stale versions"
         );
+    }
+
+    #[test]
+    fn redirect_hop_blocks_private_targets() {
+        for url in [
+            "http://127.0.0.1/x",
+            "http://192.168.0.1/",
+            "http://[fd00::1]/",
+            "http://localhost/",
+            "file:///etc/passwd",
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert!(check_redirect(&parsed).is_err(), "should block hop {url}");
+        }
+        let ok = Url::parse("https://example.com/article").unwrap();
+        assert!(check_redirect(&ok).is_ok());
+    }
+
+    #[test]
+    fn redirect_hop_blocks_tollbit_hosts_precisely() {
+        for blocked in [
+            "https://tollbit.heise.de/x",
+            "https://tollbit.example.org/",
+            "https://foo.tollbit.com/",
+            "https://tollbit.com/",
+        ] {
+            let parsed = Url::parse(blocked).unwrap();
+            assert!(
+                check_redirect(&parsed).unwrap_err() == BLOCKED_MESSAGE,
+                "should block hop {blocked}"
+            );
+        }
+        // Substring lookalikes are not TollBit hosts.
+        for allowed in [
+            "https://xtollbit.com/",
+            "https://notollbit.org/",
+            "https://example.com/tollbit",
+        ] {
+            let parsed = Url::parse(allowed).unwrap();
+            assert!(check_redirect(&parsed).is_ok(), "should allow {allowed}");
+        }
+    }
+
+    #[test]
+    fn blocked_status_covers_payment_required_only() {
+        assert!(is_blocked_status(reqwest::StatusCode::PAYMENT_REQUIRED));
+        assert!(!is_blocked_status(reqwest::StatusCode::FORBIDDEN));
+        assert!(!is_blocked_status(reqwest::StatusCode::NOT_FOUND));
     }
 
     #[test]
