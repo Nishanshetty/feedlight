@@ -1,10 +1,9 @@
 use std::net::IpAddr;
 use url::Url;
 
-/// Fallback User-Agent for article and image fetches, used when the WebView
-/// does not provide its own (it normally does — the frontend passes
-/// `navigator.userAgent`, which is a Safari/WebKit UA that TollBit/heise
-/// let through in curl tests).
+/// Fallback User-Agent, only used when the WebView does not provide its own
+/// (rare: the frontend passes `navigator.userAgent` for every fetch, so this
+/// is mostly a safety net for non-WebView callers).
 ///
 /// Keep this a *current* Chrome version: heise.de runs a TollBit/Varnish rule
 /// that hard-blocks the old UA `Chrome/124.0.0.0` (307 -> tollbit.heise.de ->
@@ -12,10 +11,10 @@ use url::Url;
 /// block fallback stays as a safety net for whatever UA actually arrives.
 ///
 /// Bumping: every few months (a few Chrome majors behind current), update the
-/// version here and in `user_agent_chrome_is_recent_enough_for_tollbit_sites`'s
-/// expectation. Deriving it from the build machine's Chrome (build.rs) was
-/// rejected: CI and machines without Chrome would silently bake in stale or
-/// missing versions.
+/// version here. The `user_agent_chrome_is_recent_enough_for_tollbit_sites`
+/// floor (>= 131) only needs raising if a version is found to be blocked.
+/// Deriving it from the build machine's Chrome (build.rs) was rejected: CI and
+/// machines without Chrome would silently bake in stale or missing versions.
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
      AppleWebKit/537.36 (KHTML, like Gecko) \
      Chrome/131.0.0.0 Safari/537.36";
@@ -26,7 +25,12 @@ const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 /// Friendly message for the case where the site rejects our fetch attempt
 /// outright, e.g. heise.de's TollBit rule or other paywall/bot protection.
-const BLOCKED_MESSAGE: &str = "Site blocked the article fetch (paywall or bot protection)";
+/// `{}` is filled with "article" or "image".
+const BLOCKED_TEMPLATE: &str = "Site blocked the {} fetch (paywall or bot protection)";
+
+fn blocked_message(what: &str) -> String {
+    BLOCKED_TEMPLATE.replace("{}", what)
+}
 
 /// True if this host looks like a TollBit paywall host (`tollbit.`-prefixed
 /// subdomains of anything, or hosts on tollbit.com itself).
@@ -37,29 +41,32 @@ fn is_tollbit_host(host: &str) -> bool {
 /// Validates a redirect hop. Re-validate every hop: a 302 to a local/LAN
 /// address must not slip past the check done on the initial URL (SSRF), and
 /// TollBit hosts mean the article is blocked.
-fn check_redirect(url: &Url) -> Result<(), String> {
+fn check_redirect(url: &Url, what: &str) -> Result<(), String> {
     if url.host_str().is_some_and(is_tollbit_host) {
-        return Err(BLOCKED_MESSAGE.to_string());
+        return Err(blocked_message(what));
     }
     validate_url(url.as_str())
 }
 
-fn redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
+fn redirect_policy(what: &'static str) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
         // `previous()` includes the initial URL, so this mirrors `Policy::limited`.
         if attempt.previous().len() > MAX_REDIRECTS {
             return attempt.error(format!("Too many redirects ({MAX_REDIRECTS})"));
         }
-        if let Err(e) = check_redirect(attempt.url()) {
+        if let Err(e) = check_redirect(attempt.url(), what) {
             return attempt.error(e);
         }
         attempt.follow()
     })
 }
 
-/// reqwest's Display for redirect errors hides the policy's message, so pull
-/// it out of the source chain when `is_redirect()` is set.
+/// reqwest's Display hides the cause behind generic text for redirect and
+/// timeout errors, so surface the source-chain message when available.
 fn map_send_error(e: reqwest::Error, what: &str) -> String {
+    if e.is_timeout() {
+        return format!("Timed out fetching {what}");
+    }
     if e.is_redirect() {
         if let Some(inner) = std::error::Error::source(&e) {
             return format!("Failed to fetch {what}: {inner}");
@@ -77,13 +84,20 @@ fn resolve_user_agent(user_agent: Option<&str>) -> &str {
         .unwrap_or(BROWSER_USER_AGENT)
 }
 
-fn build_client(user_agent: Option<&str>) -> Result<reqwest::Client, String> {
+fn build_client(user_agent: Option<&str>, what: &'static str) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(resolve_user_agent(user_agent))
         .timeout(REQUEST_TIMEOUT)
-        .redirect(redirect_policy())
+        .redirect(redirect_policy(what))
         .build()
         .map_err(|e| e.to_string())
+}
+
+/// Decodes an HTML body like `reqwest::text()` does: invalid bytes become
+/// U+FFFD instead of failing the fetch — sites that don't send UTF-8 (or a
+/// single corrupted byte) must still render.
+fn decode_response_text(bytes: Vec<u8>) -> String {
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn is_blocked_status(status: reqwest::StatusCode) -> bool {
@@ -178,7 +192,7 @@ fn validate_url(raw: &str) -> Result<(), String> {
 pub async fn fetch_article_html(url: String, user_agent: Option<String>) -> Result<String, String> {
     validate_url(&url)?;
 
-    let client = build_client(user_agent.as_deref())?;
+    let client = build_client(user_agent.as_deref(), "article")?;
 
     let mut response = client
         .get(&url)
@@ -187,7 +201,7 @@ pub async fn fetch_article_html(url: String, user_agent: Option<String>) -> Resu
         .map_err(|e| map_send_error(e, "article"))?;
 
     if is_blocked_status(response.status()) {
-        return Err(BLOCKED_MESSAGE.to_string());
+        return Err(blocked_message("article"));
     }
 
     if !response.status().is_success() {
@@ -196,7 +210,7 @@ pub async fn fetch_article_html(url: String, user_agent: Option<String>) -> Resu
 
     let bytes = read_capped(&mut response, "Article").await?;
 
-    String::from_utf8(bytes).map_err(|e| format!("Failed to read response: {e}"))
+    Ok(decode_response_text(bytes))
 }
 
 #[derive(serde::Serialize)]
@@ -216,7 +230,7 @@ pub async fn fetch_image_base64(
 
     validate_url(&url)?;
 
-    let client = build_client(user_agent.as_deref())?;
+    let client = build_client(user_agent.as_deref(), "image")?;
 
     let mut response = client
         .get(&url)
@@ -225,7 +239,7 @@ pub async fn fetch_image_base64(
         .map_err(|e| map_send_error(e, "image"))?;
 
     if is_blocked_status(response.status()) {
-        return Err(BLOCKED_MESSAGE.to_string());
+        return Err(blocked_message("image"));
     }
 
     if !response.status().is_success() {
@@ -277,10 +291,13 @@ mod tests {
             "file:///etc/passwd",
         ] {
             let parsed = Url::parse(url).unwrap();
-            assert!(check_redirect(&parsed).is_err(), "should block hop {url}");
+            assert!(
+                check_redirect(&parsed, "article").is_err(),
+                "should block hop {url}"
+            );
         }
         let ok = Url::parse("https://example.com/article").unwrap();
-        assert!(check_redirect(&ok).is_ok());
+        assert!(check_redirect(&ok, "article").is_ok());
     }
 
     #[test]
@@ -293,7 +310,7 @@ mod tests {
         ] {
             let parsed = Url::parse(blocked).unwrap();
             assert!(
-                check_redirect(&parsed).unwrap_err() == BLOCKED_MESSAGE,
+                check_redirect(&parsed, "article").unwrap_err() == blocked_message("article"),
                 "should block hop {blocked}"
             );
         }
@@ -304,8 +321,91 @@ mod tests {
             "https://example.com/tollbit",
         ] {
             let parsed = Url::parse(allowed).unwrap();
-            assert!(check_redirect(&parsed).is_ok(), "should allow {allowed}");
+            assert!(
+                check_redirect(&parsed, "article").is_ok(),
+                "should allow {allowed}"
+            );
         }
+    }
+
+    #[test]
+    fn blocked_message_matches_fetch_kind() {
+        assert_eq!(
+            blocked_message("image"),
+            "Site blocked the image fetch (paywall or bot protection)"
+        );
+        assert_eq!(
+            blocked_message("article"),
+            "Site blocked the article fetch (paywall or bot protection)"
+        );
+    }
+
+    #[test]
+    fn non_utf8_bodies_decode_with_replacement_char() {
+        // 0xFC is "ü" in ISO-8859-1 — invalid UTF-8 must not fail the fetch.
+        let decoded = decode_response_text(vec![b'M', b'\xfc', 0xff]);
+        assert_eq!(decoded, "M\u{fffd}\u{fffd}");
+        assert!(decoded.contains('M'));
+    }
+
+    /// Runs `f` against a one-shot raw-HTTP server on 127.0.0.1. The clients
+    /// built in tests hit it directly (the commands' `validate_url` guard is
+    /// not part of these helpers), so no external network is involved.
+    fn with_test_server(response: String, f: impl FnOnce(u16) + Send) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::Write;
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        f(port);
+    }
+
+    #[test]
+    fn send_error_maps_redirect_policy_message_to_user() {
+        with_test_server(
+            "HTTP/1.1 302 Found\r\nLocation: https://tollbit.heise.de/x\r\nContent-Length: 0\r\n\r\n".to_string(),
+            |port| {
+                let client = build_client(None, "article").unwrap();
+                let err = tauri::async_runtime::block_on(async {
+                    client
+                        .get(format!("http://127.0.0.1:{port}/"))
+                        .send()
+                        .await
+                        .unwrap_err()
+                });
+                // The raw error only says "error following redirect"; the
+                // mapped message must carry the policy's text.
+                let mapped = map_send_error(err, "article");
+                assert!(mapped.contains("Site blocked the article fetch"), "{mapped}");
+            },
+        );
+    }
+
+    #[test]
+    fn read_capped_rejects_oversized_bodies() {
+        // Content-Length header beyond the cap: rejected before buffering.
+        with_test_server(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                MAX_BODY_BYTES + 1
+            ),
+            |port| {
+                let client = build_client(None, "image").unwrap();
+                let err = tauri::async_runtime::block_on(async {
+                    let mut resp = client
+                        .get(format!("http://127.0.0.1:{port}/"))
+                        .send()
+                        .await
+                        .unwrap();
+                    read_capped(&mut resp, "Image").await.unwrap_err()
+                });
+                assert_eq!(err, "Image too large");
+            },
+        );
     }
 
     #[test]
