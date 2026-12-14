@@ -6,9 +6,57 @@ use url::Url;
 /// Keep this a *current* Chrome version: heise.de runs a TollBit/Varnish rule
 /// that hard-blocks the old UA `Chrome/124.0.0.0` (307 -> tollbit.heise.de ->
 /// 402). Do not downgrade it without testing heise.de again.
+///
+/// Bumping: every few months (a few Chrome majors behind current), update the
+/// version here and in `user_agent_stays_current`'s expectation. Deriving it
+/// from the build machine's Chrome (build.rs) was rejected: CI and machines
+/// without Chrome would silently bake in stale or missing versions.
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
      AppleWebKit/537.36 (KHTML, like Gecko) \
      Chrome/131.0.0.0 Safari/537.36";
+
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const MAX_REDIRECTS: usize = 5;
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// Friendly message for the case where the site rejects our fetch attempt
+/// outright, e.g. heise.de's TollBit rule or other paywall/bot protection.
+const BLOCKED_MESSAGE: &str = "Site blocked the article fetch (paywall or bot \
+     protection, e.g. TollBit on heise.de)";
+
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error(format!("Too many redirects ({MAX_REDIRECTS})"));
+        }
+        // Re-validate every hop: a 302 to a local/LAN address must not slip
+        // past the check done on the initial URL (SSRF).
+        if let Err(e) = validate_url(attempt.url().as_str()) {
+            return attempt.error(format!("Redirect to blocked target: {e}"));
+        }
+        if attempt
+            .url()
+            .host_str()
+            .is_some_and(|h| h.contains("tollbit"))
+        {
+            return attempt.error(BLOCKED_MESSAGE.to_string());
+        }
+        attempt.follow()
+    })
+}
+
+fn build_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent(BROWSER_USER_AGENT)
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(redirect_policy())
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn is_blocked_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::PAYMENT_REQUIRED
+}
 
 fn is_private_ip(ip: &IpAddr) -> bool {
     match ip {
@@ -75,17 +123,17 @@ fn validate_url(raw: &str) -> Result<(), String> {
 pub async fn fetch_article_html(url: String) -> Result<String, String> {
     validate_url(&url)?;
 
-    let client = reqwest::Client::builder()
-        .user_agent(BROWSER_USER_AGENT)
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_client()?;
 
     let response = client
         .get(&url)
         .send()
         .await
         .map_err(|e| format!("Failed to fetch article: {e}"))?;
+
+    if is_blocked_status(response.status()) {
+        return Err(BLOCKED_MESSAGE.to_string());
+    }
 
     if !response.status().is_success() {
         return Err(format!("Server returned HTTP {}", response.status()));
@@ -111,18 +159,17 @@ pub async fn fetch_image_base64(url: String) -> Result<ImageData, String> {
 
     validate_url(&url)?;
 
-    let client = reqwest::Client::builder()
-        .user_agent(BROWSER_USER_AGENT)
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_client()?;
 
-    let response = client
+    let mut response = client
         .get(&url)
         .send()
         .await
         .map_err(|e| format!("Failed to fetch image: {e}"))?;
+
+    if is_blocked_status(response.status()) {
+        return Err(BLOCKED_MESSAGE.to_string());
+    }
 
     if !response.status().is_success() {
         return Err(format!("Server returned HTTP {}", response.status()));
@@ -135,13 +182,25 @@ pub async fn fetch_image_base64(url: String) -> Result<ImageData, String> {
         .unwrap_or("image/jpeg")
         .to_string();
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed to read image: {e}"))?;
-
-    if bytes.len() > 10 * 1024 * 1024 {
+    // Reject oversized responses before buffering; then stream with a
+    // running cap so a lying Content-Length can't blow up memory.
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_IMAGE_BYTES as u64)
+    {
         return Err("Image too large".to_string());
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed to read image: {e}"))?
+    {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err("Image too large".to_string());
+        }
     }
 
     Ok(ImageData {
@@ -155,10 +214,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn user_agent_avoids_the_tollbit_blocked_chrome_124_string() {
+    fn user_agent_chrome_is_recent_enough_for_tollbit_sites() {
+        // heise.de/TollBit blocks Chrome/124.0.0.0 exactly; require the UA to
+        // carry a Chrome major version at or above the known-good 131.
+        let major: u32 = BROWSER_USER_AGENT
+            .split("Chrome/")
+            .nth(1)
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         assert!(
-            !BROWSER_USER_AGENT.contains("Chrome/124.0.0.0"),
-            "heise.de/TollBit blocks exactly Chrome/124.0.0.0; keep a current UA"
+            major >= 131,
+            "Chrome major {major} too old; heise.de/TollBit blocks stale versions"
         );
     }
 
