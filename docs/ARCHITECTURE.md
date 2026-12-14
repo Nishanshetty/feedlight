@@ -110,7 +110,8 @@ A feed only appears in the sidebar/analytics if it has a subscription row.
 
 **`feed_items`** — individual articles.
 `id` (PK), `feed_id` (→ feeds, cascade), `title`, `link`, `content`,
-`published_at`, `guid`, `content_hash`, `author`, `thumbnail_url`, `created_at`.
+`published_at`, `guid`, `content_hash`, `author`, `thumbnail_url`, `language`
+(declared tag or detected, IANA base code), `created_at`.
 UNIQUE `(feed_id, guid)` — the crawler upserts on this.
 
 **`item_states`** — per-item user state (single-user; booleans are 0/1 INTEGERs).
@@ -141,6 +142,7 @@ model change invalidates the cache (the client regenerates).
 | 5 | `005_takeaways.sql` | `item_takeaways` |
 | 6 | `006_tags.sql` | `tags`, `item_tags`, `feed_default_tags` |
 | 7 | `007_feed_fetch_state.sql` | `feeds.last_modified`, `feeds.last_error`, `feeds.error_count` |
+| 8 | `008_item_language.sql` | `feed_items.language` column |
 
 Migrations are registered in `src-tauri/src/migrations.rs`. Its tests check that
 versions are unique and increasing, that every `.sql` file is registered, and that
@@ -151,7 +153,7 @@ instead.
 > **Gotcha:** running the app applies registered migrations to the dev DB
 > immediately. Reverting a migration file does **not** un-apply it, and the next
 > migration that reuses a version number is silently skipped. When reverting, check
-> `_sqlx_migrations` or burn the version number. Next free version is **8**.
+> `_sqlx_migrations` or burn the version number. Next free version is **9**.
 
 ### Conventions
 
@@ -193,7 +195,7 @@ Grouped by module under [src-tauri/src/commands/](../src-tauri/src/commands/):
     and optional `refresh_daily_at` (`"HH:MM"`, local time). The loop checks every
     minute against the wall clock (`is_refresh_due`), so it catches up after sleep;
     it also refreshes at launch unless the last refresh was under 5 minutes ago.
-    It waits for schema version 7, since the frontend applies migrations.
+    It waits for schema version 8, since the frontend applies migrations.
   - **Fetching:** up to 6 feeds at once, with `If-None-Match` / `If-Modified-Since`
     (a 304 only updates `last_fetched_at`). Failures go to `feeds.last_error`.
   - **HTTPS upgrade:** an `http://` feed is first tried at its `https://` address,
@@ -362,10 +364,10 @@ picks in Settings (`digest_language`): `auto` (the default) takes the majority
 language of the day's articles and falls back to the app's own language, and any
 other value is a code from `ai::digest_languages`. Rust adds the ask to the digest
 prompt and then looks at the answer:
-[ai/language.rs](../src-tauri/src/commands/ai/language.rs) recognizes a language by
-its function words or its script, retries once with the
+[ai/language.rs](../src-tauri/src/commands/ai/language.rs) recognizes a language with
+whatlang (gated at reliability > 0.9), retries once with the
 ask placed after the articles when the first answer ignored it, and reports both
 languages so [DigestView](../src/components/DigestView.tsx) can say what happened
-instead of switching languages without a word. The offered list is exactly what
-the app can both name and recognize afterwards; it is not filtered by model,
-because which language a model really answers in only shows in its answer.
+instead of switching languages without a word. The offered list is every language
+whatlang detects (IANA-coded); it is not filtered by model, because which language
+a model really answers in only shows in its answer.

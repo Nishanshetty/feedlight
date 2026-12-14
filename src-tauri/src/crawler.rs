@@ -28,12 +28,14 @@ const MAX_CONCURRENT_FETCHES: usize = 6;
 /// How long to wait for a feed's https:// address before falling back to
 /// http://, so sites without HTTPS can't slow a refresh much.
 const HTTPS_TRY_TIMEOUT_SECS: u64 = 10;
-/// The crawler reads columns added by migration 7. Migrations are applied when
+/// The crawler reads columns added by migration 8. Migrations are applied when
 /// the frontend opens the database, so the crawler waits until this version.
-const REQUIRED_SCHEMA_VERSION: i64 = 7;
+const REQUIRED_SCHEMA_VERSION: i64 = 8;
 const MAX_ITEMS_PER_FEED: usize = 50;
 const MAX_ITEM_AGE_DAYS: i64 = 30;
 const MAX_FEED_CATEGORY_TAGS: usize = 8;
+/// How many items' languages are detected at the same time after a store.
+const MAX_CONCURRENT_LANG_DETECTS: usize = 2;
 
 #[derive(Serialize, Clone)]
 pub struct RefreshResult {
@@ -161,6 +163,8 @@ struct FeedItem {
     author: Option<String>,
     thumbnail_url: Option<String>,
     categories: Vec<String>,
+    /// The item's own language tag (Atom `xml:lang`), when it carries one.
+    language: Option<String>,
 }
 
 /// Cache validators sent back to the server on the next fetch.
@@ -176,6 +180,8 @@ enum FetchOutcome {
     Fetched {
         items: Vec<FeedItem>,
         validators: Validators,
+        /// The feed's own language tag, the fallback when detection says nothing.
+        feed_language: Option<String>,
     },
 }
 
@@ -279,6 +285,10 @@ async fn fetch_items(
                 author,
                 thumbnail_url,
                 categories,
+                language: entry
+                    .language
+                    .as_deref()
+                    .and_then(crate::languages::normalize_declared_tag),
             }
         })
         .collect();
@@ -286,6 +296,10 @@ async fn fetch_items(
     Ok(FetchOutcome::Fetched {
         items,
         validators: new_validators,
+        feed_language: feed
+            .language
+            .as_deref()
+            .and_then(crate::languages::normalize_declared_tag),
     })
 }
 
@@ -331,15 +345,18 @@ async fn upsert_tag(
 
 const NOW_SQL: &str = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
 
-/// Writes one feed's items in a single transaction and returns how many were
-/// new. Any error rolls the whole feed back, so a refresh is never half-applied;
-/// the feed is simply retried next time.
+/// Writes one feed's items in a single transaction and returns the guids of the
+/// items that were new. Any error rolls the whole feed back, so a refresh is
+/// never half-applied; the feed is simply retried next time. The language is
+/// written from the item's own tag; an existing item's language is only filled
+/// while still `NULL`, never overwritten (a detected language outranks anything
+/// a later fetch carries).
 async fn store_items(
     pool: &SqlitePool,
     feed_id: &str,
     items: &[FeedItem],
     validators: &Validators,
-) -> Result<usize, sqlx::Error> {
+) -> Result<Vec<String>, sqlx::Error> {
     let default_tag_ids: Vec<String> =
         sqlx::query("SELECT tag_id FROM feed_default_tags WHERE feed_id = ?")
             .bind(feed_id)
@@ -350,7 +367,7 @@ async fn store_items(
             .collect();
 
     let mut tx = pool.begin().await?;
-    let mut feed_new = 0usize;
+    let mut new_guids: Vec<String> = Vec::new();
 
     for item in items {
         let existing: Option<String> =
@@ -362,15 +379,19 @@ async fn store_items(
                 .map(|r| r.get::<String, _>("id"));
 
         if existing.is_some() {
-            // Existing item — refresh mutable fields, leave tags alone.
+            // Existing item — refresh mutable fields, leave tags alone. The
+            // language is only filled while still NULL: detection (and the
+            // feed-tag fallback) must never be overwritten by a refetch.
             sqlx::query(
-                "UPDATE feed_items SET title = ?, content = ?, author = ?, thumbnail_url = ?
+                "UPDATE feed_items SET title = ?, content = ?, author = ?, thumbnail_url = ?,
+                       language = COALESCE(language, ?)
                  WHERE feed_id = ? AND guid = ?",
             )
             .bind(&item.title)
             .bind(&item.content)
             .bind(&item.author)
             .bind(&item.thumbnail_url)
+            .bind(&item.language)
             .bind(feed_id)
             .bind(&item.guid)
             .execute(&mut *tx)
@@ -381,8 +402,8 @@ async fn store_items(
         // New item — insert, then apply feed-category + per-feed default tags.
         sqlx::query(
             "INSERT INTO feed_items
-               (id, feed_id, title, link, content, published_at, guid, author, thumbnail_url)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               (id, feed_id, title, link, content, published_at, guid, author, thumbnail_url, language)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&item.id)
         .bind(feed_id)
@@ -393,9 +414,10 @@ async fn store_items(
         .bind(&item.guid)
         .bind(&item.author)
         .bind(&item.thumbnail_url)
+        .bind(&item.language)
         .execute(&mut *tx)
         .await?;
-        feed_new += 1;
+        new_guids.push(item.guid.clone());
 
         for term in item.categories.iter().take(MAX_FEED_CATEGORY_TAGS) {
             if let Some(tag_id) = upsert_tag(&mut tx, term).await? {
@@ -431,7 +453,85 @@ async fn store_items(
     .await?;
 
     tx.commit().await?;
-    Ok(feed_new)
+    Ok(new_guids)
+}
+
+/// Fills in `feed_items.language` for the just-stored items that carry none:
+/// whatlang on title + stored summary, accepted only when it is reliable
+/// (confidence > 0.9) and mapped to an IANA base code; the feed's own tag is
+/// the fallback, then the value stays NULL. Runs in the background after
+/// `store_items`, so it never delays the refresh event. Scoped to the guids
+/// this refresh inserted (older items stay untouched until their next refresh)
+/// and written in one transaction (no autocommit per row). Existing values are
+/// never touched (`WHERE language IS NULL`).
+async fn detect_item_languages(
+    pool: &SqlitePool,
+    feed_id: &str,
+    guids: &[String],
+    feed_language: Option<&str>,
+) {
+    // Detection is CPU-bound per item, so compute all languages first and hold
+    // the write lock only for the single update transaction at the end.
+    let mut decided: Vec<(String, &str)> = Vec::new();
+    for chunk in guids.chunks(400) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT id, title, content FROM feed_items \
+             WHERE feed_id = ? AND language IS NULL AND guid IN ({placeholders})"
+        );
+        let mut query = sqlx::query(&sql).bind(feed_id);
+        for guid in chunk {
+            query = query.bind(guid);
+        }
+        let rows = match query.fetch_all(pool).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                eprintln!("Language detection query failed for {feed_id}: {e}");
+                return;
+            }
+        };
+        for row in rows {
+            let id: String = row.get("id");
+            let title: Option<String> = row.get("title");
+            let content: Option<String> = row.get("content");
+            let text = [title, content]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let language = whatlang::detect(&text)
+                .filter(|info| info.is_reliable())
+                .and_then(|info| crate::languages::iana_base(info.lang().code()));
+            if let Some(language) = language.or(feed_language) {
+                decided.push((id, language));
+            }
+        }
+    }
+
+    if decided.is_empty() {
+        return;
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            eprintln!("Language detection transaction failed for {feed_id}: {e}");
+            return;
+        }
+    };
+    for (id, language) in &decided {
+        if let Err(e) =
+            sqlx::query("UPDATE feed_items SET language = ? WHERE id = ? AND language IS NULL")
+                .bind(language)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+        {
+            eprintln!("Language write failed for item {id}: {e}");
+        }
+    }
+    if let Err(e) = tx.commit().await {
+        eprintln!("Language detection commit failed for {feed_id}: {e}");
+    }
 }
 
 /// A 304: the feed was checked and is unchanged.
@@ -591,6 +691,9 @@ async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
     // Fetch several feeds at once; write to the database one feed at a time as
     // each fetch completes.
     let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES));
+    // Language detection runs after each feed is stored, in the background and
+    // a couple of items at a time, so it never delays the refresh event.
+    let lang_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_LANG_DETECTS));
     let mut fetches = JoinSet::new();
     for feed in feeds {
         let client = client.clone();
@@ -623,11 +726,33 @@ async fn do_refresh(pool: &SqlitePool) -> Result<RefreshResult, String> {
                 .await
                 .map(|_| 0)
                 .map_err(|e| e.to_string()),
-            Ok(FetchOutcome::Fetched { items, validators }) => {
+            Ok(FetchOutcome::Fetched {
+                items,
+                validators,
+                feed_language,
+            }) => {
                 let items = items_to_keep(items, now);
-                store_items(pool, &feed.id, &items, &validators)
-                    .await
-                    .map_err(|e| e.to_string())
+                let stored = store_items(pool, &feed.id, &items, &validators).await;
+                match stored {
+                    Ok(new_guids) => {
+                        let pool = pool.clone();
+                        let feed_id = feed.id.clone();
+                        let permits = lang_permits.clone();
+                        let detection_guids = new_guids.clone();
+                        tokio::spawn(async move {
+                            let _permit = permits.acquire_owned().await;
+                            detect_item_languages(
+                                &pool,
+                                &feed_id,
+                                &detection_guids,
+                                feed_language.as_deref(),
+                            )
+                            .await;
+                        });
+                        Ok(new_guids.len())
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
             }
             Err(e) => Err(e),
         };
@@ -875,6 +1000,7 @@ mod tests {
             author: None,
             thumbnail_url: None,
             categories: vec![],
+            language: None,
         }
     }
 
@@ -1162,7 +1288,7 @@ mod tests {
             .await
             .unwrap();
         prune_feed(pool, "f1", now).await.unwrap();
-        new
+        new.len()
     }
 
     #[tokio::test]
@@ -1214,6 +1340,192 @@ mod tests {
             .map(|r| r.get("guid"))
             .collect();
         assert_eq!(left, ["in"]);
+    }
+
+    // ─── feed_items.language ─────────────────────────────────────────────────
+
+    async fn language_of_item(pool: &SqlitePool, id: &str) -> Option<String> {
+        sqlx::query("SELECT language FROM feed_items WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            .get("language")
+    }
+
+    #[tokio::test]
+    async fn store_items_writes_the_items_own_language_on_insert() {
+        let pool = test_db().await;
+        let mut it = item("g1", Some(Utc::now()));
+        it.language = Some("de".into());
+        store_items(&pool, "f1", &[it], &Validators::default())
+            .await
+            .unwrap();
+        let id: String = sqlx::query("SELECT id FROM feed_items WHERE guid = 'g1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get("id");
+        assert_eq!(language_of_item(&pool, &id).await.as_deref(), Some("de"));
+    }
+
+    #[tokio::test]
+    async fn a_refetch_fills_a_null_language_but_never_overwrites_one() {
+        let pool = test_db().await;
+        let now = Utc::now();
+        let mut tagged = item("g1", Some(now));
+        tagged.language = Some("de".into());
+        store_items(&pool, "f1", &[tagged], &Validators::default())
+            .await
+            .unwrap();
+        let id: String = sqlx::query("SELECT id FROM feed_items WHERE guid = 'g1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get("id");
+
+        // A later fetch with a different tag must not replace the stored one…
+        let mut other = item("g1", Some(now));
+        other.language = Some("en".into());
+        store_items(&pool, "f1", &[other], &Validators::default())
+            .await
+            .unwrap();
+        assert_eq!(language_of_item(&pool, &id).await.as_deref(), Some("de"));
+
+        // …but a NULL (e.g. detected earlier by nothing) is filled from the tag.
+        sqlx::query("UPDATE feed_items SET language = NULL WHERE id = ?")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut other_again = item("g1", Some(now));
+        other_again.language = Some("en".into());
+        store_items(&pool, "f1", &[other_again], &Validators::default())
+            .await
+            .unwrap();
+        assert_eq!(language_of_item(&pool, &id).await.as_deref(), Some("en"));
+    }
+
+    #[tokio::test]
+    async fn detection_maps_reliable_whatlang_results_to_iana_codes() {
+        let pool = test_db().await;
+        let mut german = item("de1", Some(Utc::now()));
+        german.title = Some(
+            "Die Bundesregierung hat einen neuen Beschluss gefasst, \
+             und die Opposition kritisiert ihn als unzureichend."
+                .into(),
+        );
+        store_items(&pool, "f1", &[german], &Validators::default())
+            .await
+            .unwrap();
+        let id: String = sqlx::query("SELECT id FROM feed_items WHERE guid = 'de1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get("id");
+
+        detect_item_languages(&pool, "f1", &["de1".to_string()], None).await;
+        assert_eq!(language_of_item(&pool, &id).await.as_deref(), Some("de"));
+    }
+
+    #[tokio::test]
+    async fn detection_falls_back_to_the_feed_tag_and_leaves_the_rest_null() {
+        let pool = test_db().await;
+        // Too short and mixed to detect reliably.
+        let mut undetectable = item("und", Some(Utc::now()));
+        undetectable.title = Some("OK 404".into());
+        let mut also = item("nul", Some(Utc::now()));
+        also.title = Some("…".into());
+        store_items(&pool, "f1", &[undetectable, also], &Validators::default())
+            .await
+            .unwrap();
+
+        let both = ["nul".to_string(), "und".to_string()];
+        detect_item_languages(&pool, "f1", &both, Some("fr")).await;
+        let guids: Vec<(String, Option<String>)> =
+            sqlx::query("SELECT guid, language FROM feed_items ORDER BY guid")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| (r.get("guid"), r.get("language")))
+                .collect();
+        assert_eq!(
+            guids,
+            vec![
+                ("nul".to_string(), Some("fr".to_string())),
+                ("und".to_string(), Some("fr".to_string())),
+            ]
+        );
+
+        // Without a feed tag they stay NULL for a later refresh to try again.
+        sqlx::query("UPDATE feed_items SET language = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        detect_item_languages(&pool, "f1", &both, None).await;
+        let n: i64 = sqlx::query("SELECT COUNT(*) AS n FROM feed_items WHERE language IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get("n");
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn detection_never_touches_an_item_that_already_has_a_language() {
+        let pool = test_db().await;
+        let mut it = item("keep", Some(Utc::now()));
+        it.language = Some("ja".into());
+        store_items(&pool, "f1", &[it], &Validators::default())
+            .await
+            .unwrap();
+        let id: String = sqlx::query("SELECT id FROM feed_items WHERE guid = 'keep'")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get("id");
+        detect_item_languages(&pool, "f1", &["keep".to_string()], Some("fr")).await;
+        assert_eq!(language_of_item(&pool, &id).await.as_deref(), Some("ja"));
+    }
+
+    #[tokio::test]
+    async fn detection_only_scans_the_items_this_refresh_inserted() {
+        let pool = test_db().await;
+        // An old item with a NULL language from an earlier refresh: a later
+        // refresh that inserted a different item must leave it alone.
+        let mut old = item("old", Some(Utc::now()));
+        old.title = Some(
+            "Die Bundesregierung hat einen neuen Beschluss gefasst, \
+             und die Opposition kritisiert ihn als unzureichend."
+                .into(),
+        );
+        store_items(&pool, "f1", &[old], &Validators::default())
+            .await
+            .unwrap();
+        let mut fresh = item("new", Some(Utc::now()));
+        fresh.title = Some("OK 404".into());
+        store_items(&pool, "f1", &[fresh], &Validators::default())
+            .await
+            .unwrap();
+
+        // Only "new" was inserted by this refresh; "old" keeps its NULL.
+        detect_item_languages(&pool, "f1", &["new".to_string()], Some("fr")).await;
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query("SELECT guid, language FROM feed_items ORDER BY guid")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| (r.get("guid"), r.get("language")))
+                .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("new".to_string(), Some("fr".to_string())),
+                ("old".to_string(), None),
+            ]
+        );
     }
 
     #[tokio::test]

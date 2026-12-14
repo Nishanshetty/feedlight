@@ -63,6 +63,8 @@ export interface TimelineItem {
   is_starred: boolean;
   read_progress: number; // 0..1 scroll progress in the article pane
   tags: string[]; // tag names applied to this item
+  /** IANA language tag: declared by feed/item, or detected. Null until known. */
+  language: string | null;
 }
 
 export interface Tag {
@@ -123,6 +125,8 @@ export interface FeedItemInsert {
   guid: string;
   author: string | null;
   thumbnail_url: string | null;
+  /** The item's own language tag; null leaves detection to the crawler. */
+  language?: string | null;
 }
 
 export interface Highlight {
@@ -140,4 +144,5 @@ export interface HighlightWithArticle extends Highlight {
   article_title: string | null;
   article_link: string | null;
   feed_title: string | null;
+  article_language: string | null;
 }

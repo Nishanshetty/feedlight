@@ -47,6 +47,12 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../migrations/007_feed_fetch_state.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 8,
+            description: "item_language",
+            sql: include_str!("../migrations/008_item_language.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -152,5 +158,13 @@ mod tests {
             has_read_progress,
             "item_states.read_progress missing after migrations"
         );
+
+        let has_language: bool = sqlx::query_scalar(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('feed_items') WHERE name = 'language'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(has_language, "feed_items.language missing after migrations");
     }
 }

@@ -13,6 +13,8 @@ pub struct ParsedFeedItem {
     pub published_at: Option<String>,
     pub author: Option<String>,
     pub thumbnail_url: Option<String>,
+    /// The item's own language tag (Atom `xml:lang`), when it carries one.
+    pub language: Option<String>,
 }
 
 /// Plain text of an HTML fragment, with entities decoded (`&#8217;` → `’`)
@@ -40,6 +42,9 @@ pub(crate) fn strip_html(html: &str) -> String {
 pub struct ParsedFeed {
     pub title: Option<String>,
     pub site_url: Option<String>,
+    /// The feed's language tag (RSS 2 `<language>`, Atom `<feed xml:lang>`,
+    /// RSS 1 `dc:language`, JSON Feed `language`), when it declares one.
+    pub language: Option<String>,
     pub items: Vec<ParsedFeedItem>,
 }
 
@@ -128,6 +133,7 @@ fn parse_feed_bytes(body: &[u8]) -> Result<ParsedFeed, String> {
                 published_at,
                 author,
                 thumbnail_url,
+                language: entry.language,
             }
         })
         .collect();
@@ -135,6 +141,7 @@ fn parse_feed_bytes(body: &[u8]) -> Result<ParsedFeed, String> {
     Ok(ParsedFeed {
         title,
         site_url,
+        language: feed.language,
         items,
     })
 }

@@ -1,5 +1,6 @@
 import Database from "@tauri-apps/plugin-sql";
 import { v4 as uuidv4 } from "uuid";
+import { normalizeLanguageTag } from "./language-tag";
 import type {
   SubscribedFeed,
   TimelineItem,
@@ -321,6 +322,7 @@ export async function getTimelineItems(
       is_starred: number;
       read_progress: number;
       tags: string | null;
+      language: string | null;
     }>
   >(
     `SELECT
@@ -331,7 +333,8 @@ export async function getTimelineItems(
        COALESCE(ist.is_saved,   0) AS is_saved,
        COALESCE(ist.is_starred, 0) AS is_starred,
        COALESCE(ist.read_progress, 0) AS read_progress,
-       GROUP_CONCAT(t.name, char(31)) AS tags
+       GROUP_CONCAT(t.name, char(31)) AS tags,
+       fi.language
      FROM feed_items fi
      JOIN feeds f ON f.id = fi.feed_id
      LEFT JOIN item_states ist ON ist.item_id = fi.id
@@ -480,14 +483,15 @@ export async function upsertFeedItems(items: FeedItemInsert[]): Promise<void> {
   for (const item of items) {
     await db.execute(
       `INSERT INTO feed_items
-         (id, feed_id, title, link, content, published_at, guid, author, thumbnail_url)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         (id, feed_id, title, link, content, published_at, guid, author, thumbnail_url, language)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        ON CONFLICT (feed_id, guid) DO UPDATE SET
          title         = excluded.title,
          link          = excluded.link,
          content       = excluded.content,
          author        = excluded.author,
-         thumbnail_url = excluded.thumbnail_url`,
+         thumbnail_url = excluded.thumbnail_url,
+         language      = COALESCE(feed_items.language, excluded.language)`,
       [
         item.id,
         item.feed_id,
@@ -498,6 +502,7 @@ export async function upsertFeedItems(items: FeedItemInsert[]): Promise<void> {
         item.guid,
         item.author,
         item.thumbnail_url,
+        normalizeLanguageTag(item.language),
       ],
     );
   }
@@ -558,7 +563,8 @@ export async function deleteHighlight(id: string): Promise<void> {
 export async function getAllHighlights(): Promise<HighlightWithArticle[]> {
   const db = await getDb();
   return db.select<HighlightWithArticle[]>(
-    `SELECT h.*, fi.title AS article_title, fi.link AS article_link, f.title AS feed_title
+    `SELECT h.*, fi.title AS article_title, fi.link AS article_link,
+            f.title AS feed_title, fi.language AS article_language
      FROM highlights h
      JOIN feed_items fi ON fi.id = h.item_id
      JOIN feeds f ON f.id = fi.feed_id
@@ -743,6 +749,16 @@ export async function getSavedArticleId(url: string): Promise<string | null> {
   return rows[0]?.id ?? null;
 }
 
+/** The item's language tag (declared or detected), or null while unknown. */
+export async function getItemLanguage(itemId: string): Promise<string | null> {
+  const db = await getDb();
+  const rows = await db.select<Array<{ language: string | null }>>(
+    `SELECT language FROM feed_items WHERE id = $1`,
+    [itemId],
+  );
+  return rows[0]?.language ?? null;
+}
+
 export async function isArticleSaved(url: string): Promise<boolean> {
   const db = await getDb();
   const rows = await db.select<Array<{ c: number }>>(
@@ -846,6 +862,7 @@ export async function getSavedItems(): Promise<TimelineItem[]> {
       is_starred: number;
       read_progress: number;
       tags: string | null;
+      language: string | null;
     }>
   >(
     `SELECT
@@ -856,7 +873,8 @@ export async function getSavedItems(): Promise<TimelineItem[]> {
        COALESCE(ist.is_saved,   0) AS is_saved,
        COALESCE(ist.is_starred, 0) AS is_starred,
        COALESCE(ist.read_progress, 0) AS read_progress,
-       GROUP_CONCAT(t.name, char(31)) AS tags
+       GROUP_CONCAT(t.name, char(31)) AS tags,
+       fi.language
      FROM feed_items fi
      JOIN feeds f ON f.id = fi.feed_id
      JOIN item_states ist ON ist.item_id = fi.id
