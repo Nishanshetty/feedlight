@@ -875,23 +875,18 @@ function AiSection() {
                 </button>
               </div>
               <div className="flex gap-2">
-                <input
+                <ModelPicker
                   value={settings.localModel}
-                  onChange={(e) =>
-                    setSettings((s) => ({ ...s, localModel: e.target.value }))
-                  }
-                  onBlur={() => save(settings)}
                   placeholder="llama3.2"
-                  list="local-models"
-                  className="flex-1 ghost-border bg-surface-container-low px-3 py-2 text-xs font-body text-on-surface placeholder-outline focus:outline-none focus:ring-1 focus:ring-primary"
+                  options={(localModels ?? []).map((m) => ({
+                    value: m.name,
+                    hint: modelHint(m) || undefined,
+                  }))}
+                  onChange={(v) =>
+                    setSettings((s) => ({ ...s, localModel: v }))
+                  }
+                  onCommit={(v) => save({ ...settings, localModel: v })}
                 />
-                <datalist id="local-models">
-                  {(localModels ?? []).map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {modelHint(m)}
-                    </option>
-                  ))}
-                </datalist>
                 <button
                   onClick={checkConnection}
                   disabled={checkState === "checking"}
@@ -900,26 +895,6 @@ function AiSection() {
                   {checkState === "checking" ? "Checking…" : "Test"}
                 </button>
               </div>
-              {localModels && localModels.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {localModels.map((m) => (
-                    <button
-                      key={m.name}
-                      onClick={() => update({ localModel: m.name })}
-                      aria-pressed={settings.localModel === m.name}
-                      className={[
-                        "px-2 py-1 text-ui-small font-body transition-colors",
-                        settings.localModel === m.name
-                          ? "bg-primary-container text-on-primary-container"
-                          : "ghost-border bg-surface-container-low text-on-surface-variant hover:text-on-surface",
-                      ].join(" ")}
-                    >
-                      {m.name}
-                      <span className="ml-1 opacity-60">{modelHint(m)}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
               {modelsMessage && (
                 <p
                   className={`text-ui-small font-body ${modelsState === "error" ? "text-error" : "text-on-surface-variant"}`}
