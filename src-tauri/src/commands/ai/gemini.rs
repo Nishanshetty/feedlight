@@ -264,6 +264,128 @@ async fn stream_request(
     Ok(full.trim().to_string())
 }
 
+// ── Model list ───────────────────────────────────────────────────────────────
+
+/// One model the key can use, for the Settings picker. `name` is the id the
+/// API takes (`gemini-2.5-pro`), without the `models/` prefix it is listed with.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiModel {
+    pub name: String,
+    pub display_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedModel {
+    name: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    supported_generation_methods: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListModelsResponse {
+    #[serde(default)]
+    models: Vec<ListedModel>,
+    #[serde(default)]
+    next_page_token: Option<String>,
+}
+
+/// Lists the models the saved key can use. Google pages the list, so this
+/// follows `nextPageToken`, with a cap in case a page token never runs out.
+pub async fn list_models() -> Result<Vec<GeminiModel>, String> {
+    let key = api_key()?;
+    let url = format!("{API_BASE}/models");
+    let mut listed = Vec::new();
+    let mut page_token: Option<String> = None;
+
+    for _ in 0..10 {
+        let mut req = client(15)?
+            .get(&url)
+            .query(&[("key", key.as_str()), ("pageSize", "1000")]);
+        if let Some(token) = &page_token {
+            req = req.query(&[("pageToken", token.as_str())]);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Failed to reach Gemini: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(http_error(resp).await);
+        }
+        let page: ListModelsResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid response: {e}"))?;
+        listed.extend(page.models);
+        page_token = page.next_page_token.filter(|t| !t.is_empty());
+        if page_token.is_none() {
+            break;
+        }
+    }
+
+    Ok(text_models(listed))
+}
+
+/// Keeps the models summaries and chat can use: Gemini and Gemma models that
+/// support `generateContent` and answer in text. Everything else Google lists
+/// (Lyria, Imagen, Veo, agents) is left out, so a new kind of model stays out
+/// until it is added here. The field is free text, so a hidden model can still
+/// be typed.
+///
+/// Within the two families, speech, image ("Nano Banana") and embedding
+/// variants are dropped too. Some of those support `generateContent`, but they
+/// do not return text, so their names are the only reliable sign.
+fn text_models(listed: Vec<ListedModel>) -> Vec<GeminiModel> {
+    const FAMILIES: [&str; 2] = ["gemini-", "gemma-"];
+    const NOT_TEXT: [&str; 4] = ["tts", "image", "embedding", "audio"];
+    let mut models: Vec<GeminiModel> = listed
+        .into_iter()
+        .filter(|m| {
+            m.supported_generation_methods
+                .iter()
+                .any(|g| g == "generateContent")
+        })
+        .map(|m| GeminiModel {
+            name: m
+                .name
+                .strip_prefix("models/")
+                .unwrap_or(&m.name)
+                .to_string(),
+            display_name: m.display_name.filter(|d| !d.trim().is_empty()),
+        })
+        .filter(|m| {
+            let lower = m.name.to_lowercase();
+            FAMILIES.iter().any(|f| lower.starts_with(f))
+                && !NOT_TEXT.iter().any(|word| lower.contains(word))
+        })
+        .collect();
+    models.sort_by(|a, b| sort_key(&a.name).cmp(&sort_key(&b.name)));
+    models.dedup_by(|a, b| a.name == b.name);
+    models
+}
+
+/// Picker order: Gemini models first, newest version first (3.6 before 2.5),
+/// then Gemma alphabetically. Names that
+/// tie on version sort alphabetically, which also puts duplicates side by side
+/// for `dedup_by`.
+fn sort_key(name: &str) -> (bool, std::cmp::Reverse<Option<Vec<u32>>>, &str) {
+    let version = name.strip_prefix("gemini-").map(|rest| {
+        rest.split('-')
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .map_while(|part| part.parse::<u32>().ok())
+            .collect::<Vec<u32>>()
+    });
+    let is_gemini = version.is_some();
+    let version = version.filter(|v| !v.is_empty());
+    (!is_gemini, std::cmp::Reverse(version), name)
+}
+
 // ── Provider surface ─────────────────────────────────────────────────────────
 
 async fn generate(
@@ -354,6 +476,108 @@ pub async fn chat_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listed(name: &str, display: Option<&str>, methods: &[&str]) -> ListedModel {
+        ListedModel {
+            name: name.to_string(),
+            display_name: display.map(str::to_string),
+            supported_generation_methods: methods.iter().map(|m| m.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn text_models_keeps_gemini_and_gemma_text_models_only() {
+        let models = text_models(vec![
+            listed(
+                "models/gemini-2.5-pro",
+                Some("Gemini 2.5 Pro"),
+                &["generateContent", "countTokens"],
+            ),
+            listed("models/text-embedding-004", None, &["embedContent"]),
+            listed(
+                "models/gemini-embedding-001",
+                None,
+                &["generateContent", "embedContent"],
+            ),
+            listed(
+                "models/gemini-2.5-flash-preview-tts",
+                None,
+                &["generateContent"],
+            ),
+            listed("models/gemini-2.5-flash-image", None, &["generateContent"]),
+            listed(
+                "models/gemini-2.5-flash-native-audio",
+                None,
+                &["generateContent"],
+            ),
+            listed("models/aqa", None, &["generateAnswer"]),
+            listed("models/lyria-3-preview", None, &["generateContent"]),
+            listed(
+                "models/antigravity-preview-latest",
+                Some("Antigravity Agent Preview"),
+                &["generateContent"],
+            ),
+            listed("models/imagen-4.0-generate-001", None, &["predict"]),
+            listed("models/gemini-2.0-flash", Some("  "), &["generateContent"]),
+        ]);
+        assert_eq!(
+            models,
+            vec![
+                GeminiModel {
+                    name: "gemini-2.5-pro".to_string(),
+                    display_name: Some("Gemini 2.5 Pro".to_string()),
+                },
+                GeminiModel {
+                    name: "gemini-2.0-flash".to_string(),
+                    display_name: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn text_models_sorts_and_drops_duplicates() {
+        let models = text_models(vec![
+            listed("models/gemini-b", None, &["generateContent"]),
+            listed("models/gemini-a", None, &["generateContent"]),
+            listed("models/gemini-b", None, &["generateContent"]),
+        ]);
+        let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["gemini-a", "gemini-b"]);
+    }
+
+    #[test]
+    fn text_models_lists_newest_gemini_first_then_gemma() {
+        let models = text_models(vec![
+            listed("models/gemini-2.5-pro", None, &["generateContent"]),
+            listed("models/gemma-3-27b-it", None, &["generateContent"]),
+            listed("models/gemini-exp-1206", None, &["generateContent"]),
+            listed("models/gemini-3.6-flash", None, &["generateContent"]),
+            listed("models/gemini-2.5-flash", None, &["generateContent"]),
+            listed("models/gemini-3.5-flash-lite", None, &["generateContent"]),
+        ]);
+        let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-exp-1206",
+                "gemma-3-27b-it",
+            ]
+        );
+    }
+
+    #[test]
+    fn list_response_parses_without_optional_fields() {
+        let page: ListModelsResponse =
+            serde_json::from_str(r#"{"models":[{"name":"models/gemini-x"}]}"#).unwrap();
+        assert_eq!(page.models.len(), 1);
+        assert!(page.next_page_token.is_none());
+        assert!(page.models[0].supported_generation_methods.is_empty());
+    }
 
     #[test]
     fn json_list_body_asks_for_a_string_array() {

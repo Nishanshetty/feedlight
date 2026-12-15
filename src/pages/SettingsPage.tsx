@@ -10,6 +10,7 @@ import {
   syncAllToObsidian,
 } from "../lib/obsidian-sync";
 import { showDockBadge } from "../lib/hooks/use-dock-badge";
+import { ModelPicker } from "../components/ModelPicker";
 import {
   hasYouTubeApiKey,
   setYouTubeApiKey,
@@ -56,6 +57,7 @@ import {
   type LocalProtocol,
   type TtsEngine,
   type LocalModel,
+  type GeminiModel,
 } from "../lib/settings";
 import {
   DIGEST_LANGUAGE_AUTO,
@@ -431,8 +433,9 @@ const LOCAL_PROTOCOLS: {
   },
 ];
 
-/** Suggested Gemini models. The field stays free-text so new ones work day one. */
-const GEMINI_MODELS: { value: string; hint: string }[] = [
+/** Suggestions shown until Google's own list loads (no key yet, or the request
+ *  failed). The field stays free-text either way. */
+const GEMINI_FALLBACK_MODELS: { value: string; hint: string }[] = [
   { value: "gemini-3.6-flash", hint: "Balanced — good default" },
   { value: "gemini-3.5-flash-lite", hint: "Fastest and cheapest" },
   { value: "gemini-2.5-pro", hint: "Most capable, slower" },
@@ -477,6 +480,14 @@ function AiSection() {
   // Id of the latest model-list request; anything older that lands late is
   // dropped instead of overwriting the list for the protocol now selected.
   const modelsRequestRef = useRef(0);
+  const [geminiModels, setGeminiModels] = useState<GeminiModel[] | null>(null);
+  const [geminiModelsState, setGeminiModelsState] = useState<
+    "idle" | "loading" | "error"
+  >("idle");
+  const [geminiModelsMessage, setGeminiModelsMessage] = useState("");
+  // Same guard as the Local list: a save-key reload and a Reload click can
+  // overlap, and only the latest answer should land.
+  const geminiModelsRequestRef = useRef(0);
 
   useEffect(() => {
     getAiSettings()
@@ -486,6 +497,14 @@ function AiSection() {
         // new URL reloads the list on blur instead of on every keystroke.
         if (loaded.provider === "local")
           loadLocalModels(loaded.localApiUrl, loaded.localProtocol);
+        // Only with a key saved: listing reads it from the keychain, and
+        // without one there is nothing to list.
+        if (loaded.provider === "gemini")
+          hasGeminiApiKey()
+            .then((has) => {
+              if (has) loadGeminiModels();
+            })
+            .catch(console.error);
       })
       .catch(console.error);
     // Only whether a key exists — never the key itself, so the secret stays out
@@ -515,6 +534,7 @@ function AiSection() {
         await setGeminiApiKey(trimmed);
         setHasGeminiKey(true);
         setGeminiKey("");
+        void loadGeminiModels();
       } else {
         await setLocalAiApiKey(trimmed);
         setHasLocalKey(true);
@@ -580,6 +600,29 @@ function AiSection() {
       setLocalModels(null);
       setModelsState("error");
       setModelsMessage(String(err));
+    }
+  }
+
+  /** Lists the Gemini models the saved key can use, from Google. */
+  async function loadGeminiModels() {
+    const requestId = ++geminiModelsRequestRef.current;
+    setGeminiModelsState("loading");
+    setGeminiModelsMessage("");
+    try {
+      const list = await invoke<GeminiModel[]>("list_gemini_models");
+      if (requestId !== geminiModelsRequestRef.current) return;
+      setGeminiModels(list);
+      setGeminiModelsState("idle");
+      setGeminiModelsMessage(
+        list.length === 0
+          ? "Google reports no text models for this key."
+          : `${list.length} model${list.length === 1 ? "" : "s"} available`,
+      );
+    } catch (err) {
+      if (requestId !== geminiModelsRequestRef.current) return;
+      setGeminiModels(null);
+      setGeminiModelsState("error");
+      setGeminiModelsMessage(String(err));
     }
   }
 
@@ -679,7 +722,11 @@ function AiSection() {
         {AI_PROVIDERS.map((opt) => (
           <button
             key={opt.value}
-            onClick={() => update({ provider: opt.value })}
+            onClick={() => {
+              update({ provider: opt.value });
+              if (opt.value === "gemini" && hasGeminiKey && !geminiModels)
+                loadGeminiModels();
+            }}
             aria-pressed={settings.provider === opt.value}
             className={[
               "flex-1 px-3 py-2 text-ui-small font-label font-bold uppercase tracking-[0.14em] transition-colors",
@@ -828,23 +875,18 @@ function AiSection() {
                 </button>
               </div>
               <div className="flex gap-2">
-                <input
+                <ModelPicker
                   value={settings.localModel}
-                  onChange={(e) =>
-                    setSettings((s) => ({ ...s, localModel: e.target.value }))
-                  }
-                  onBlur={() => save(settings)}
                   placeholder="llama3.2"
-                  list="local-models"
-                  className="flex-1 ghost-border bg-surface-container-low px-3 py-2 text-xs font-body text-on-surface placeholder-outline focus:outline-none focus:ring-1 focus:ring-primary"
+                  options={(localModels ?? []).map((m) => ({
+                    value: m.name,
+                    hint: modelHint(m) || undefined,
+                  }))}
+                  onChange={(v) =>
+                    setSettings((s) => ({ ...s, localModel: v }))
+                  }
+                  onCommit={(v) => save({ ...settings, localModel: v })}
                 />
-                <datalist id="local-models">
-                  {(localModels ?? []).map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {modelHint(m)}
-                    </option>
-                  ))}
-                </datalist>
                 <button
                   onClick={checkConnection}
                   disabled={checkState === "checking"}
@@ -853,26 +895,6 @@ function AiSection() {
                   {checkState === "checking" ? "Checking…" : "Test"}
                 </button>
               </div>
-              {localModels && localModels.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {localModels.map((m) => (
-                    <button
-                      key={m.name}
-                      onClick={() => update({ localModel: m.name })}
-                      aria-pressed={settings.localModel === m.name}
-                      className={[
-                        "px-2 py-1 text-ui-small font-body transition-colors",
-                        settings.localModel === m.name
-                          ? "bg-primary-container text-on-primary-container"
-                          : "ghost-border bg-surface-container-low text-on-surface-variant hover:text-on-surface",
-                      ].join(" ")}
-                    >
-                      {m.name}
-                      <span className="ml-1 opacity-60">{modelHint(m)}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
               {modelsMessage && (
                 <p
                   className={`text-ui-small font-body ${modelsState === "error" ? "text-error" : "text-on-surface-variant"}`}
@@ -921,27 +943,42 @@ function AiSection() {
             </div>
 
             <div className="space-y-2">
-              <p className="text-sm font-headline font-semibold text-on-surface">
-                Model
-              </p>
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-headline font-semibold text-on-surface">
+                  Model
+                </p>
+                {hasGeminiKey && (
+                  <button
+                    onClick={() => loadGeminiModels()}
+                    disabled={geminiModelsState === "loading"}
+                    className="text-ui-small font-label uppercase tracking-[0.14em] text-on-surface-variant hover:text-on-surface disabled:opacity-40"
+                  >
+                    {geminiModelsState === "loading"
+                      ? "Loading…"
+                      : "Reload list"}
+                  </button>
+                )}
+              </div>
               <div className="flex gap-2">
-                <input
+                <ModelPicker
                   value={settings.geminiModel}
-                  onChange={(e) =>
-                    setSettings((s) => ({ ...s, geminiModel: e.target.value }))
-                  }
-                  onBlur={() => save(settings)}
                   placeholder={GEMINI_DEFAULT_MODEL}
-                  list="gemini-models"
-                  className="flex-1 ghost-border bg-surface-container-low px-3 py-2 text-xs font-body text-on-surface placeholder-outline focus:outline-none focus:ring-1 focus:ring-primary"
+                  options={
+                    geminiModels
+                      ? geminiModels.map((m) => ({
+                          value: m.name,
+                          hint: m.displayName,
+                        }))
+                      : GEMINI_FALLBACK_MODELS.map((m) => ({
+                          value: m.value,
+                          hint: m.hint,
+                        }))
+                  }
+                  onChange={(v) =>
+                    setSettings((s) => ({ ...s, geminiModel: v }))
+                  }
+                  onCommit={(v) => save({ ...settings, geminiModel: v })}
                 />
-                <datalist id="gemini-models">
-                  {GEMINI_MODELS.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.hint}
-                    </option>
-                  ))}
-                </datalist>
                 <button
                   onClick={checkConnection}
                   disabled={checkState === "checking"}
@@ -950,6 +987,13 @@ function AiSection() {
                   {checkState === "checking" ? "Checking…" : "Test"}
                 </button>
               </div>
+              {geminiModelsMessage && (
+                <p
+                  className={`text-ui-small font-body ${geminiModelsState === "error" ? "text-error" : "text-on-surface-variant"}`}
+                >
+                  {geminiModelsMessage}
+                </p>
+              )}
             </div>
           </>
         )}

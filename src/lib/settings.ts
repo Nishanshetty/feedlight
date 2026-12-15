@@ -326,6 +326,12 @@ export type AiConfig = {
   protocol: LocalProtocol;
 };
 
+/** One Gemini model the saved key can use, mirroring `GeminiModel` in Rust. */
+export type GeminiModel = {
+  name: string;
+  displayName?: string;
+};
+
 /**
  * One model the Local provider offers, mirroring `LocalModel` in Rust. Only
  * `name` is guaranteed: Ollama reports size and quantisation, an
