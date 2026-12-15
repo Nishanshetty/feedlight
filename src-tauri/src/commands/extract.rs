@@ -93,18 +93,45 @@ fn build_client(user_agent: Option<&str>, what: &'static str) -> Result<reqwest:
         .map_err(|e| e.to_string())
 }
 
-/// Decodes an HTML body. UTF-8 passes through unchanged; bodies that are not
-/// valid UTF-8 get a documented Windows-1252 heuristic instead of turning
-/// into U+FFFD mush or failing the fetch: most legacy European pages declare
-/// ISO-8859-1 but emit cp1252 punctuation, so map 0x80–0x9F through the
-/// cp1252 table (undefined slots → U+FFFD) and 0xA0–0xFF as Latin-1.
-fn decode_response_text(bytes: &[u8]) -> String {
+/// Whether the response declares a Western charset the cp1252 table covers.
+/// Only used when the bytes are not valid UTF-8; anything else (or no
+/// charset) falls back to lossy UTF-8, so a single corrupt byte in a UTF-8
+/// page doesn't garble every accent on the site.
+fn wants_cp1252_family(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else {
+        return false;
+    };
+    let charset = ct
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix("charset="))
+        .unwrap_or("");
+    matches!(
+        charset
+            .trim_matches('"')
+            .to_ascii_lowercase()
+            .replace(['-', '_'], "")
+            .as_str(),
+        "iso88591" | "latin1" | "windows1252" | "cp1252"
+    )
+}
+
+/// Decodes an HTML body. Valid UTF-8 passes through unchanged. Otherwise,
+/// when the response declares a Western charset (ISO-8859-1 / latin1 /
+/// windows-1252), a documented cp1252 mapping: most legacy European pages
+/// declare ISO-8859-1 but emit cp1252 punctuation, so map 0x80–0x9F through
+/// the cp1252 table (undefined slots → U+FFFD) and 0xA0–0xFF as Latin-1.
+/// Everything else decodes lossily as UTF-8 (never fails the fetch).
+fn decode_response_text(bytes: &[u8], western_charset: bool) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
     }
+    if !western_charset {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
     const CP1252_HIGH: [char; 32] = [
-        '€', '\u{fffd}', '‚', '€', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{fffd}', 'Ž',
-        '\u{fffd}', '\u{fffd}', '’', '‘', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
+        '€', '\u{fffd}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{fffd}', 'Ž',
+        '\u{fffd}', '\u{fffd}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
         '\u{fffd}', 'ž', 'Ÿ',
     ];
     bytes
@@ -235,7 +262,13 @@ pub async fn fetch_article_html(url: String, user_agent: Option<String>) -> Resu
 
     let bytes = read_capped(&mut response, "Article").await?;
 
-    Ok(decode_response_text(&bytes))
+    let western = wants_cp1252_family(
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+    );
+    Ok(decode_response_text(&bytes, western))
 }
 
 #[derive(serde::Serialize)]
@@ -366,12 +399,45 @@ mod tests {
     }
 
     #[test]
+    fn cp1252_table_matches_the_codec_for_all_32_slots() {
+        // Ground truth: Python's cp1252 codec (0x81/0x8D/0x8F/0x90/0x9D/0x9F
+        // are undefined there and map to U+FFFD).
+        let decoded = decode_response_text(&(0x80u8..=0x9f).collect::<Vec<u8>>(), true);
+        assert_eq!(
+            decoded,
+            "\u{20ac}\u{fffd}\u{201a}\u{0192}\u{201e}\u{2026}\u{2020}\u{2021}\u{02c6}\u{2030}\u{0160}\u{2039}\u{0152}\u{fffd}\u{017d}\u{fffd}\u{fffd}\u{2018}\u{2019}\u{201c}\u{201d}\u{2022}\u{2013}\u{2014}\u{02dc}\u{2122}\u{0161}\u{203a}\u{0153}\u{fffd}\u{017e}\u{0178}"
+        );
+    }
+
+    #[test]
     fn non_utf8_bodies_use_the_windows1252_heuristic() {
-        // 0xFC = "ü" in Latin-1/cp1252; 0x93 = " (cp1252 curly quote);
-        // 0x81 undefined in cp1252 -> U+FFFD; UTF-8 passes through.
-        assert_eq!(decode_response_text(b"M\xfc\x93ler"), "M\u{fc}\u{201c}ler");
-        assert_eq!(decode_response_text(b"\x81"), "\u{fffd}");
-        assert_eq!(decode_response_text("Müller".as_bytes()), "Müller");
+        // 0xFC = "ü" in Latin-1/cp1252; 0x93 = “ (cp1252 curly quote);
+        // 0x92 is the common Windows apostrophe.
+        assert_eq!(
+            decode_response_text(b"M\xfc\x93ler", true),
+            "M\u{fc}\u{201c}ler"
+        );
+        assert_eq!(decode_response_text(b"don\x92t", true), "don\u{2019}t");
+        // UTF-8 passes through, charset flag irrelevant.
+        assert_eq!(decode_response_text("Müller".as_bytes(), true), "Müller");
+    }
+
+    #[test]
+    fn utf8_pages_with_a_bad_byte_stay_lossy_utf8() {
+        // One corrupt byte must not flip the whole page into cp1252 ("Ã©").
+        assert_eq!(decode_response_text(b"Caf\xfe", false), "Caf\u{fffd}");
+    }
+
+    #[test]
+    fn western_charset_detection_from_content_type() {
+        assert!(wants_cp1252_family(Some("text/html; charset=iso-8859-1")));
+        assert!(wants_cp1252_family(Some(
+            "text/html;charset=\"windows-1252\""
+        )));
+        assert!(wants_cp1252_family(Some("TEXT/HTML; charset=Latin1")));
+        assert!(!wants_cp1252_family(Some("text/html; charset=utf-8")));
+        assert!(!wants_cp1252_family(Some("text/html")));
+        assert!(!wants_cp1252_family(None));
     }
 
     #[test]
