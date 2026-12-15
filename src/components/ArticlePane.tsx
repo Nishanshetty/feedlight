@@ -1615,7 +1615,10 @@ export default function ArticlePane({
       }
 
       try {
-        const html = await invoke<string>("fetch_article_html", { url });
+        const html = await invoke<string>("fetch_article_html", {
+          url,
+          userAgent: navigator.userAgent,
+        });
         if (stale) return;
         const doc = new DOMParser().parseFromString(html, "text/html");
         // Set base URL so relative links resolve correctly
@@ -1770,7 +1773,10 @@ export default function ArticlePane({
     const src = doc.querySelector("img")?.getAttribute("src");
     if (!src || !/^https?:/i.test(src)) return;
     let stale = false;
-    invoke<{ mime: string; data: string }>("fetch_image_base64", { url: src })
+    invoke<{ mime: string; data: string }>("fetch_image_base64", {
+      url: src,
+      userAgent: navigator.userAgent,
+    })
       .then(
         ({ mime, data }) =>
           new Promise<HTMLImageElement>((resolve, reject) => {
@@ -1811,6 +1817,7 @@ export default function ArticlePane({
           try {
             const html = await invoke<string>("fetch_article_html", {
               url: href,
+              userAgent: navigator.userAgent,
             });
             data = parseLinkPreview(html, href);
           } catch {
