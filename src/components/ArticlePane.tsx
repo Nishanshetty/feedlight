@@ -24,6 +24,7 @@ import {
   deleteHighlight,
   getItemContent,
   setItemContent,
+  getItemLanguage,
   type ArchivedContent,
   getItemTakeaways,
   setItemTakeaways,
@@ -1252,7 +1253,27 @@ export default function ArticlePane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isYT, url]);
 
-  const articleLang = result.state === "ok" ? (result.lang ?? null) : null;
+  // The item's own language from the database (declared or detected), the
+  // fallback when the extracted page carries no <html lang>.
+  const [storedLang, setStoredLang] = useState<string | null>(null);
+  useEffect(() => {
+    // Cleared first so a previous article's language never shows for the new
+    // item while (or after) the query runs.
+    setStoredLang(null);
+    if (!itemId) return;
+    let stale = false;
+    getItemLanguage(itemId)
+      .then((lang) => {
+        if (!stale) setStoredLang(lang);
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [itemId]);
+
+  const articleLang =
+    (result.state === "ok" ? result.lang : null) ?? storedLang;
 
   const paragraphs = useMemo(() => {
     if (result.state !== "ok") return [];

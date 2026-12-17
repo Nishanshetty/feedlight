@@ -283,6 +283,8 @@ type ParsedFeedItem = {
   published_at: string | null;
   author: string | null;
   thumbnail_url: string | null;
+  /** The item's own language tag, when the feed carries one. */
+  language: string | null;
 };
 
 type ParsedFeed = {

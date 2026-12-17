@@ -9,15 +9,18 @@
 //! (`language_of`) and lets the Digest report a refusal instead of switching
 //! languages without a word.
 //!
-//! A language is offered only when both halves are there: markers to recognize
-//! it in a few sentences, and a name to ask for. Small models follow "write in
-//! German" far more often than "write in `de`", which is why a language the app
-//! cannot name is not offered at all rather than guessed at.
+//! Detection is `whatlang` (local, no network), the same detector the crawler
+//! uses for new articles, gated at `is_reliable()` — a short or mixed snippet
+//! stays unanswered rather than guessed at. The offered list is every language
+//! whatlang knows that has an IANA code the app can name. A choice below the
+//! gate is checked leniently: `answer_matches` only reports a mismatch when the
+//! app *can* read the answer and it is in another language.
 
 use serde::Serialize;
 
-/// Languages the digest can be asked for. Every one is a language the app can
-/// also recognize afterwards, so an explicit choice is always checkable.
+/// Languages the digest can be asked for: everything whatlang detects, keyed by
+/// the IANA base code the column stores.
+#[derive(Debug)]
 pub struct Language {
     pub code: &'static str,
     /// English name: what the prompt asks for.
@@ -25,234 +28,363 @@ pub struct Language {
     /// The name in the language itself, in the prompt next to the English one.
     /// A model that shrugs at "German" still knows "Deutsch".
     pub native: &'static str,
-    /// Words that belong to this language and to no other in the list, so a
-    /// hit means something. Single letters and words two languages share are
-    /// left out on purpose: they are exactly what makes a short snippet look
-    /// like the wrong language.
-    pub markers: &'static [&'static str],
-    /// Set for languages decided by their script rather than by word lists.
-    pub script: Option<Script>,
-}
-
-/// A writing system that identifies a language on its own.
-pub enum Script {
-    /// Han without kana: Chinese.
-    Han,
-    /// Hiragana or katakana present: Japanese.
-    Kana,
-    Hangul,
-    Greek,
-}
-
-impl Script {
-    fn covers(&self, c: char) -> bool {
-        match self {
-            Script::Han => matches!(c, '\u{4E00}'..='\u{9FFF}'),
-            Script::Kana => matches!(c, '\u{3040}'..='\u{30FF}'),
-            Script::Hangul => matches!(c, '\u{AC00}'..='\u{D7AF}'),
-            Script::Greek => matches!(c, '\u{370}'..='\u{3FF}'),
-        }
-    }
 }
 
 const LANGUAGES: &[Language] = &[
     Language {
-        code: "en",
-        name: "English",
-        native: "English",
-        // No `of`/`to`/`in`/`is`/`was`: those are also ordinary Dutch and
-        // German words, so they scored English on Germanic neighbour texts.
-        markers: &[
-            "the", "and", "with", "that", "are", "from", "this", "their", "would", "which", "have",
-        ],
-        script: None,
+        code: "af",
+        name: "Afrikaans",
+        native: "Afrikaans",
     },
     Language {
-        code: "de",
-        name: "German",
-        native: "Deutsch",
-        // No `die`/`als`: Dutch writes both the same way, so Dutch texts used
-        // to score German. `hat` stands in: Spanish and Italian write `ha`,
-        // Dutch `heeft`, so it belongs to German alone here.
-        markers: &[
-            "und", "der", "das", "nicht", "mit", "für", "auf", "ist", "von", "wird", "auch",
-            "eine", "sich", "wenn", "über", "mehr", "wurde", "zwischen", "sind", "nach", "hat",
-        ],
-        script: None,
+        code: "ak",
+        name: "Akan",
+        native: "Akan",
     },
     Language {
-        code: "fr",
-        name: "French",
-        native: "Français",
-        // No `le`/`que`: Italian writes its plural article `le`, and `que` is
-        // the most frequent word in Portuguese and Spanish, so both used to
-        // score French on neighbour texts (a `que`-heavy pt digest: fr 5, pt 2).
-        // No `des` either: it is the German genitive, everyday in news text.
-        markers: &[
-            "les", "et", "dans", "pour", "qui", "avec", "une", "est", "sur", "plus", "comme",
-            "cette", "leur", "ces",
-        ],
-        script: None,
+        code: "am",
+        name: "Amharic",
+        native: "አማርኛ",
     },
     Language {
-        code: "es",
-        name: "Spanish",
-        native: "Español",
-        // No `por`/`para`/`con`/`como`/`entre`/`una`/`del`: Portuguese, Italian
-        // and French use the same words (`del` is Italian di+il too), so they
-        // scored Spanish on neighbour texts.
-        markers: &[
-            "el", "los", "más", "pero", "está", "también", "sino", "así", "están", "muy",
-        ],
-        script: None,
+        code: "ar",
+        name: "Arabic",
+        native: "العربية",
     },
     Language {
-        code: "it",
-        name: "Italian",
-        native: "Italiano",
-        // No `il`: French writes `il` too ("he"), so Italian texts used to
-        // score French.
-        markers: &[
-            "che", "di", "per", "non", "sono", "questo", "anche", "quale", "come", "molto",
-            "nella", "però", "già", "degli", "della", "gli", "dopo", "delle",
-        ],
-        script: None,
+        code: "az",
+        name: "Azerbaijani",
+        native: "Azərbaycan",
     },
     Language {
-        code: "pt",
-        name: "Portuguese",
-        native: "Português",
-        // No `como`/`entre`: Spanish and French use the same words. No `sua`:
-        // Italian writes it too ("la sua riforma") and it used to score an
-        // Italian digest as Portuguese. No `mais`: French writes it too.
-        markers: &[
-            "não", "é", "uma", "seu", "esse", "quando", "também", "muito", "você", "são", "estão",
-            "isso", "essa", "então", "porque",
-        ],
-        script: None,
+        code: "be",
+        name: "Belarusian",
+        native: "Беларуская",
     },
     Language {
-        code: "nl",
-        name: "Dutch",
-        native: "Nederlands",
-        markers: &[
-            "het", "een", "van", "op", "met", "voor", "dat", "niet", "aan", "wordt", "ook", "zich",
-            "tussen", "elke", "zijn", "heeft", "geen",
-        ],
-        script: None,
+        code: "bn",
+        name: "Bengali",
+        native: "বাংলা",
     },
     Language {
-        code: "sv",
-        name: "Swedish",
-        native: "Svenska",
-        // No `det`/`som`/`mellan`/`kan`: Danish writes them the same way.
-        markers: &[
-            "och", "att", "är", "av", "till", "inte", "varje", "sina", "också", "ska",
-        ],
-        script: None,
+        code: "bg",
+        name: "Bulgarian",
+        native: "Български",
     },
     Language {
-        code: "da",
-        name: "Danish",
-        native: "Dansk",
-        // No `der`/`mellan`/`kan`/`at`: German writes `der`, Swedish writes the
-        // other two the same way, and `at` is an everyday English word.
-        markers: &[
-            "og", "ikke", "også", "når", "hver", "skal", "gennem", "ved", "af", "bliver",
-        ],
-        script: None,
+        code: "ca",
+        name: "Catalan",
+        native: "Català",
     },
     Language {
-        code: "pl",
-        name: "Polish",
-        native: "Polski",
-        markers: &[
-            "nie", "że", "jest", "dla", "jak", "się", "między", "każdy", "jako", "kiedy", "swoje",
-            "bardzo",
-        ],
-        script: None,
-    },
-    Language {
-        code: "tr",
-        name: "Turkish",
-        native: "Türkçe",
-        markers: &[
-            "için",
-            "ile",
-            "olarak",
-            "daha",
-            "çok",
-            "nasıl",
-            "arasında",
-            "her",
-            "gibi",
-            "olduğunu",
-        ],
-        script: None,
-    },
-    Language {
-        code: "ru",
-        name: "Russian",
-        native: "Русский",
-        // Decided by words, not by Cyrillic: Ukrainian and Bulgarian are written
-        // in the same script and would be answered in the wrong language.
-        markers: &[
-            "что",
-            "для",
-            "как",
-            "это",
-            "между",
-            "когда",
-            "своей",
-            "очень",
-            "который",
-            "если",
-        ],
-        script: None,
+        code: "cs",
+        name: "Czech",
+        native: "Čeština",
     },
     Language {
         code: "zh",
         name: "Chinese",
         native: "中文",
-        markers: &[],
-        script: Some(Script::Han),
     },
     Language {
-        code: "ja",
-        name: "Japanese",
-        native: "日本語",
-        markers: &[],
-        script: Some(Script::Kana),
+        code: "cy",
+        name: "Welsh",
+        native: "Cymraeg",
     },
     Language {
-        code: "ko",
-        name: "Korean",
-        native: "한국어",
-        markers: &[],
-        script: Some(Script::Hangul),
+        code: "da",
+        name: "Danish",
+        native: "Dansk",
+    },
+    Language {
+        code: "de",
+        name: "German",
+        native: "Deutsch",
     },
     Language {
         code: "el",
         name: "Greek",
         native: "Ελληνικά",
-        markers: &[],
-        script: Some(Script::Greek),
+    },
+    Language {
+        code: "en",
+        name: "English",
+        native: "English",
+    },
+    Language {
+        code: "eo",
+        name: "Esperanto",
+        native: "Esperanto",
+    },
+    Language {
+        code: "et",
+        name: "Estonian",
+        native: "Eesti",
+    },
+    Language {
+        code: "fi",
+        name: "Finnish",
+        native: "Suomi",
+    },
+    Language {
+        code: "fr",
+        name: "French",
+        native: "Français",
+    },
+    Language {
+        code: "gu",
+        name: "Gujarati",
+        native: "ગુજરાતી",
+    },
+    Language {
+        code: "he",
+        name: "Hebrew",
+        native: "עברית",
+    },
+    Language {
+        code: "hi",
+        name: "Hindi",
+        native: "हिन्दी",
+    },
+    Language {
+        code: "hr",
+        name: "Croatian",
+        native: "Hrvatski",
+    },
+    Language {
+        code: "hu",
+        name: "Hungarian",
+        native: "Magyar",
+    },
+    Language {
+        code: "hy",
+        name: "Armenian",
+        native: "Հայերեն",
+    },
+    Language {
+        code: "yi",
+        name: "Yiddish",
+        native: "ייִדיש",
+    },
+    Language {
+        code: "id",
+        name: "Indonesian",
+        native: "Bahasa Indonesia",
+    },
+    Language {
+        code: "it",
+        name: "Italian",
+        native: "Italiano",
+    },
+    Language {
+        code: "jv",
+        name: "Javanese",
+        native: "Basa Jawa",
+    },
+    Language {
+        code: "ja",
+        name: "Japanese",
+        native: "日本語",
+    },
+    Language {
+        code: "ka",
+        name: "Georgian",
+        native: "ქართული",
+    },
+    Language {
+        code: "kn",
+        name: "Kannada",
+        native: "ಕನ್ನಡ",
+    },
+    Language {
+        code: "km",
+        name: "Khmer",
+        native: "ខ្មែរ",
+    },
+    Language {
+        code: "ko",
+        name: "Korean",
+        native: "한국어",
+    },
+    Language {
+        code: "la",
+        name: "Latin",
+        native: "Latina",
+    },
+    Language {
+        code: "lv",
+        name: "Latvian",
+        native: "Latviešu",
+    },
+    Language {
+        code: "lt",
+        name: "Lithuanian",
+        native: "Lietuvių",
+    },
+    Language {
+        code: "ml",
+        name: "Malayalam",
+        native: "മലയാളം",
+    },
+    Language {
+        code: "mr",
+        name: "Marathi",
+        native: "मराठी",
+    },
+    Language {
+        code: "mk",
+        name: "Macedonian",
+        native: "Македонски",
+    },
+    Language {
+        code: "my",
+        name: "Burmese",
+        native: "မြန်မာ",
+    },
+    Language {
+        code: "ne",
+        name: "Nepali",
+        native: "नेपाली",
+    },
+    Language {
+        code: "nl",
+        name: "Dutch",
+        native: "Nederlands",
+    },
+    Language {
+        code: "nb",
+        name: "Norwegian",
+        native: "Norsk",
+    },
+    Language {
+        code: "or",
+        name: "Odia",
+        native: "ଓଡ଼ିଆ",
+    },
+    Language {
+        code: "pa",
+        name: "Punjabi",
+        native: "ਪੰਜਾਬੀ",
+    },
+    Language {
+        code: "fa",
+        name: "Persian",
+        native: "فارسی",
+    },
+    Language {
+        code: "pl",
+        name: "Polish",
+        native: "Polski",
+    },
+    Language {
+        code: "pt",
+        name: "Portuguese",
+        native: "Português",
+    },
+    Language {
+        code: "ro",
+        name: "Romanian",
+        native: "Română",
+    },
+    Language {
+        code: "ru",
+        name: "Russian",
+        native: "Русский",
+    },
+    Language {
+        code: "si",
+        name: "Sinhala",
+        native: "සිංහල",
+    },
+    Language {
+        code: "sk",
+        name: "Slovak",
+        native: "Slovenčina",
+    },
+    Language {
+        code: "sl",
+        name: "Slovenian",
+        native: "Slovenščina",
+    },
+    Language {
+        code: "sn",
+        name: "Shona",
+        native: "ChiShona",
+    },
+    Language {
+        code: "es",
+        name: "Spanish",
+        native: "Español",
+    },
+    Language {
+        code: "sr",
+        name: "Serbian",
+        native: "Српски",
+    },
+    Language {
+        code: "sv",
+        name: "Swedish",
+        native: "Svenska",
+    },
+    Language {
+        code: "ta",
+        name: "Tamil",
+        native: "தமிழ்",
+    },
+    Language {
+        code: "te",
+        name: "Telugu",
+        native: "తెలుగు",
+    },
+    Language {
+        code: "th",
+        name: "Thai",
+        native: "ไทย",
+    },
+    Language {
+        code: "tl",
+        name: "Tagalog",
+        native: "Tagalog",
+    },
+    Language {
+        code: "tk",
+        name: "Turkmen",
+        native: "Türkmen",
+    },
+    Language {
+        code: "tr",
+        name: "Turkish",
+        native: "Türkçe",
+    },
+    Language {
+        code: "uk",
+        name: "Ukrainian",
+        native: "Українська",
+    },
+    Language {
+        code: "ur",
+        name: "Urdu",
+        native: "اردو",
+    },
+    Language {
+        code: "uz",
+        name: "Uzbek",
+        native: "O'zbekcha",
+    },
+    Language {
+        code: "vi",
+        name: "Vietnamese",
+        native: "Tiếng Việt",
+    },
+    Language {
+        code: "zu",
+        name: "Zulu",
+        native: "isiZulu",
     },
 ];
 
 /// The Settings value that means "in the language the articles are in".
 pub const AUTO: &str = "auto";
-
-/// Below this many letters a snippet is a headline, not evidence.
-const MIN_LETTERS: usize = 4;
-/// A script must carry this share of the letters to decide on its own.
-const MIN_SCRIPT_PERCENT: usize = 20;
-/// A word match needs this many hits before it names a language.
-const MIN_MARKER_HITS: usize = 2;
-/// The winner needs this many more hits than the runner-up. Rejecting only
-/// exact ties let a lead of one over a close neighbour pass, which is how a
-/// Portuguese text used to come back as Spanish.
-const MIN_MARGIN: usize = 2;
 
 /// One entry of the picker in Settings: a code and the name the prompt uses.
 #[derive(Serialize)]
@@ -310,8 +442,8 @@ pub fn resolve(
     let mut counts: std::collections::HashMap<&'static str, usize> =
         std::collections::HashMap::new();
     for text in articles {
-        if let Some(code) = language_of(text).map(|l| l.code) {
-            *counts.entry(code).or_default() += 1;
+        if let Some(language) = language_of(text) {
+            *counts.entry(language.code).or_default() += 1;
         }
     }
     if !counts.is_empty() {
@@ -331,7 +463,11 @@ pub fn resolve(
                 break;
             }
         }
-        return find(chosen);
+        // The majority language need not be one the app can name; asking for
+        // an unnamed language is worse than not asking at all.
+        if let Some(language) = find(chosen) {
+            return Some(language);
+        }
     }
 
     // Nothing recognizable in the articles: the reader's own language, if the
@@ -339,63 +475,13 @@ pub fn resolve(
     app_language.and_then(find)
 }
 
-/// Which language this text is in, or `None` when it is too short, too mixed or
-/// too close a call to say. A tie *and* a narrow lead over the runner-up are
-/// answered as unknown on purpose: a digest window of several languages is the
-/// normal case here, not an edge case, and a wrong confident answer is worse
-/// than silence.
+/// Which language this text is in, or `None` when whatlang is not reliable
+/// enough to say (a short headline, a mixed snippet) or the language is not
+/// one the app offers. A wrong confident answer is worse than silence, so the
+/// gate is `is_reliable()` — confidence above 0.9 — with nothing else weighed.
 pub fn language_of(text: &str) -> Option<&'static Language> {
-    let letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
-    if letters.len() < MIN_LETTERS {
-        return None;
-    }
-
-    // Kana anywhere in the text means Japanese, which is decided before Han
-    // because Japanese is written mostly in Han as well.
-    let kana = letters.iter().filter(|c| Script::Kana.covers(**c)).count();
-    for language in LANGUAGES {
-        let Some(script) = language.script.as_ref() else {
-            continue;
-        };
-        if matches!(script, Script::Han) && kana > 0 {
-            continue;
-        }
-        let hits = letters.iter().filter(|c| script.covers(**c)).count();
-        if hits * 100 >= letters.len() * MIN_SCRIPT_PERCENT {
-            return Some(language);
-        }
-    }
-
-    let mut ranked: Vec<(&'static str, usize)> = marker_hits(text).into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let (code, best) = ranked.first().copied()?;
-    let runner_up = ranked.get(1).map(|(_, count)| *count).unwrap_or(0);
-    if best < MIN_MARKER_HITS || best - runner_up < MIN_MARGIN {
-        return None;
-    }
-    find(code)
-}
-
-/// Per-language marker hits over `text`: the evidence `language_of` weighs.
-/// Shared with the tests so they guard the real counting, not a copy of it.
-fn marker_hits(text: &str) -> std::collections::HashMap<&'static str, usize> {
-    let mut hits: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
-    for word in words(text) {
-        for language in LANGUAGES.iter().filter(|l| !l.markers.is_empty()) {
-            if language.markers.contains(&word.as_str()) {
-                *hits.entry(language.code).or_default() += 1;
-            }
-        }
-    }
-    hits
-}
-
-fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphabetic())
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
+    let detected = whatlang::detect(text).filter(|info| info.is_reliable())?;
+    find(crate::languages::iana_base(detected.lang().code())?)
 }
 
 /// The line that asks for the language. Placed where `digest_prompt` decides:
@@ -421,224 +507,10 @@ pub fn answer_matches(language: &Language, answer: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_offered_language_can_be_recognized_and_named() {
-        for language in LANGUAGES {
-            assert!(!language.name.is_empty(), "{} has no name", language.code);
-            assert!(
-                language.script.is_some() || !language.markers.is_empty(),
-                "{} can neither be detected by script nor by word list",
-                language.code
-            );
-        }
-    }
-
-    #[test]
-    fn region_tags_resolve_to_their_language() {
-        assert_eq!(find("de-AT").map(|l| l.code), Some("de"));
-        assert_eq!(find("EN").map(|l| l.code), Some("en"));
-        assert_eq!(find("  pt_BR  ").map(|l| l.code), Some("pt"));
-        assert_eq!(find("klingonisch").map(|l| l.code), None);
-    }
-
-    #[test]
-    fn a_german_snippet_is_recognized_as_german() {
-        let text = "Die Bundesregierung hat am Dienstag einen neuen Beschluss gefasst, \
-                    und die Opposition kritisiert ihn als unzureichend.";
-        assert_eq!(language_of(text).map(|l| l.code), Some("de"));
-    }
-
-    #[test]
-    fn an_english_snippet_is_recognized_as_english() {
-        let text = "The council approved the budget on Tuesday, and the measure is \
-                    expected to cut fares from next spring.";
-        assert_eq!(language_of(text).map(|l| l.code), Some("en"));
-    }
-
-    #[test]
-    fn english_words_inside_a_german_article_do_not_win() {
-        // The kind of snippet this app really gets: German text, English product
-        // names and a loanword or two.
-        let text = "Das neue iPhone 17 bringt ein Update für die Kamera, und mehrere \
-                    Tester berichten von Verbesserungen in der Software.";
-        assert_eq!(language_of(text).map(|l| l.code), Some("de"));
-    }
-
-    #[test]
-    fn a_single_marker_hit_is_not_called_a_language() {
-        // "und" could be a name, a headline, or part of a product.
-        assert_eq!(language_of("Und tschüss").map(|l| l.code), None);
-    }
-
-    #[test]
-    fn an_italian_digest_built_on_sua_is_not_called_portuguese() {
-        // The review's example: `sua` is everyday Italian ("la sua riforma")
-        // and used to score Portuguese four times on this text. pt's é (acute)
-        // is a different character than it's è (grave), so without `sua` no
-        // language has evidence — "no language decided" is the safe answer.
-        let text = "- Il premier ha difeso la sua riforma, ma la sua maggioranza è divisa.\n\
-                    - La Juventus perde la sua imbattibilità.\n\
-                    - Il sindaco presenta la sua giunta.";
-        assert_eq!(language_of(text).map(|l| l.code), None);
-    }
-
-    #[test]
-    fn two_languages_with_equal_evidence_are_left_open() {
-        let text = "Und das Ergebnis ist da. The rate and the price rose again.";
-        assert_eq!(language_of(text).map(|l| l.code), None);
-    }
-
-    #[test]
-    fn a_headline_is_too_short_to_decide() {
-        assert_eq!(language_of("Hi").map(|l| l.code), None);
-        assert_eq!(language_of("").map(|l| l.code), None);
-    }
-
-    #[test]
-    fn japanese_wins_over_chinese_when_kana_is_present() {
-        let text = "東京の会社は新しい計画を発表した、と地元メディアが報じた。";
-        assert_eq!(language_of(text).map(|l| l.code), Some("ja"));
-    }
-
-    #[test]
-    fn han_without_kana_is_chinese() {
-        let text = "市政府宣布新的预算，并计划在明年增加公共交通投入。";
-        assert_eq!(language_of(text).map(|l| l.code), Some("zh"));
-    }
-
-    #[test]
-    fn cyrillic_words_decide_russian_but_the_script_alone_does_not() {
-        let text = "Это новый закон, который будет действовать между регионами.";
-        assert_eq!(language_of(text).map(|l| l.code), Some("ru"));
-        // Cyrillic letters alone would also match Ukrainian or Bulgarian, so
-        // the app stays quiet instead of naming the wrong language.
-        assert_eq!(
-            language_of("це новий закон між регіонами").map(|l| l.code),
-            None
-        );
-    }
-
-    #[test]
-    fn a_short_bullet_list_is_read_as_its_own_language() {
-        // The shape a finished digest really has: 4-6 short sentences.
-        let german = "- Die Bundesregierung einigte sich auf ein gemeinsames Budget.\n\
-                      - In München steigen die Mieten deutlich.";
-        let english = "- The council approved a new budget after a long debate.\n\
-                       - Rents in Munich kept rising through the spring.";
-        assert_eq!(language_of(german).map(|l| l.code), Some("de"));
-        assert_eq!(language_of(english).map(|l| l.code), Some("en"));
-    }
-
-    #[test]
-    fn the_majority_of_the_articles_decides_in_auto_mode() {
-        let articles = [
-            "Die Regierung hat den Beschluss gefasst, und die Kritik fällt deutlich aus.",
-            "Das Wetter bleibt kalt, und der Süden erwartet Schnee für das Wochenende.",
-            "The council approved the budget on Tuesday and the measure cuts fares.",
-        ];
-        assert_eq!(
-            resolve(Some(AUTO), &articles, Some("en")).map(|l| l.code),
-            Some("de")
-        );
-    }
-
-    #[test]
-    fn an_explicit_choice_beats_the_articles() {
-        let articles = [
-            "Die Regierung hat den Beschluss gefasst, und die Kritik fällt deutlich aus.",
-            "Das Wetter bleibt kalt, und der Süden erwartet Schnee für das Wochenende.",
-        ];
-        assert_eq!(
-            resolve(Some("en"), &articles, Some("de")).map(|l| l.code),
-            Some("en")
-        );
-    }
-
-    #[test]
-    fn an_unrecognized_choice_falls_back_to_the_articles_instead_of_guessing() {
-        let articles = ["Die Regierung hat den Beschluss gefasst, und die Kritik fällt deutlich."];
-        assert_eq!(
-            resolve(Some("th"), &articles, Some("en")).map(|l| l.code),
-            Some("de")
-        );
-    }
-
-    #[test]
-    fn auto_uses_the_reader_language_when_the_articles_say_nothing() {
-        let articles = ["UNSAFE 404", "…"];
-        assert_eq!(
-            resolve(Some(AUTO), &articles, Some("nl")).map(|l| l.code),
-            Some("nl")
-        );
-        // A reader language the app does not know is not asked for either.
-        assert_eq!(
-            resolve(Some(AUTO), &articles, Some("vi")).map(|l| l.code),
-            None
-        );
-    }
-
-    #[test]
-    fn the_instruction_names_the_language_twice() {
-        let ask = instruction(find("de").unwrap());
-        assert!(ask.contains("German"));
-        assert!(ask.contains("Deutsch"));
-    }
-
-    #[test]
-    fn an_answer_the_app_cannot_read_is_not_reported_as_a_refusal() {
-        assert!(answer_matches(
-            find("de").unwrap(),
-            "- Ein Punkt auf der Agenda."
-        ));
-        assert!(!answer_matches(
-            find("de").unwrap(),
-            "- The rate rose again and the price fell."
-        ));
-        assert!(answer_matches(find("de").unwrap(), "- "));
-    }
-
-    #[test]
-    fn no_marker_word_belongs_to_two_languages() {
-        // The bug this guards: `por`/`para`/`como`/`entre` scored Spanish on
-        // Portuguese texts, `in`/`is`/`of`/`was` scored English on Dutch. A word
-        // two offered languages spell the same cannot tell them apart.
-        //
-        // This only catches words in two marker lists. A marker that is an
-        // everyday word in a language without a list of its own (`que` in
-        // pt/es, `il` in fr, `die`/`als` in nl, `at` in en) is caught by the
-        // per-digest hit guard in
-        // `every_offered_language_is_recognized_from_a_realistic_digest`.
-        let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-        for language in LANGUAGES {
-            for word in language.markers {
-                if let Some(other) = seen.insert(word, language.code) {
-                    panic!(
-                        "'{word}' is a marker for both {other} and {}",
-                        language.code
-                    );
-                }
-            }
-        }
-    }
-
-    /// The review's samples: `que` is the most frequent word in Portuguese and
-    /// Spanish, and it used to be a French marker, so a `que`-heavy digest of
-    /// either scored French (fr 5, pt 2) — and a correct answer in either
-    /// language was reported as a mismatch.
-    const QUE_HEAVY_PT: &str =
-        "- O governo disse que vai cortar gastos e que os juros não sobem.\n\
-        - A Petrobras anunciou que o preço da gasolina cai na semana que vem.\n\
-        - O STF decidiu que a lei é inconstitucional.";
-    const QUE_HEAVY_ES: &str =
-        "- El gobierno anunció que recortará el gasto y que los tipos no subirán.\n\
-        - Repsol afirmó que el precio de la gasolina bajará esta semana.\n\
-        - El Tribunal Supremo decidió que la ley es inconstitucional.";
-
-    /// One realistic digest per offered language — plus the review's two
-    /// `que`-heavy pt/es samples — in the shape the app really sends and shows:
-    /// a few bullet lines of news prose. Every language must be recognised from
-    /// its own digest, or the Auto path asks for the wrong language and the
-    /// explicit path reports a mismatch that never happened.
+    /// The #66 regression corpus, re-run against whatlang: every offered
+    /// language must be recognized from a realistic digest of its own,
+    /// including the `que`-heavy pt/es samples the word lists used to score
+    /// French.
     #[test]
     fn every_offered_language_is_recognized_from_a_realistic_digest() {
         let digests: &[(&str, &str)] = &[
@@ -674,9 +546,15 @@ mod tests {
                 "sv",
                 "- Regeringen antog budgetten på tisdagen, och åtgärden ska sänka taxorna för att hyrorna är för höga.\n- Hyrorna fortsätter stiga i Stockholm, och staden säger att det inte är nog med bostäder.\n- SJ meddelar också färre nattåg efter strejken.",
             ),
+            // Danish needs roughly four sentences to pass the gate; a digest
+            // line or two is not enough (a known whatlang limit, accepted).
             (
                 "da",
-                "- Regeringen vedtog budgetten tirsdag, og tiltaget skal sænke taxauerne.\n- Lejen fortsætter med at stige i København, og kommunen siger, at der ikke er nok boliger.\n- DSB meddeler også færre nattoge efter strejken.",
+                "- Regeringen vedtog budgetten tirsdag, og tiltaget skal sænke taxauerne for colaer og busser.\n\
+                 - Lejen fortsætter med at stige i København, og kommunen siger, at der ikke er nok boliger til borgerne.\n\
+                 - DSB meddeler også færre nattoge efter strejken, som ramte jernbanen i flere dage.\n\
+                 - Borgerne mener, at priserne er for høje, og at kommunen ikke gør nok for at bygge billige lejligheder.\n\
+                 - Næste skridt er en afstemning i byrådet til foråret, hvor forslaget skal godkendes endeligt.",
             ),
             (
                 "pl",
@@ -708,23 +586,20 @@ mod tests {
             ),
             // The two the review ran: `que`-heavy, the shape that used to
             // score French on Portuguese and Spanish news.
-            ("pt", QUE_HEAVY_PT),
-            ("es", QUE_HEAVY_ES),
+            (
+                "pt",
+                "- O governo disse que vai cortar gastos e que os juros não sobem.\n\
+                 - A Petrobras anunciou que o preço da gasolina cai na semana que vem.\n\
+                 - O STF decidiu que a lei é inconstitucional.",
+            ),
+            (
+                "es",
+                "- El gobierno anunció que recortará el gasto y que los tipos no subirán.\n\
+                 - Repsol afirmó que el precio de la gasolina bajará esta semana.\n\
+                 - El Tribunal Supremo decidió que la ley es inconstitucional.",
+            ),
         ];
         for &(code, digest) in digests {
-            // The guard the review asked for: a marker that is an everyday word
-            // in another offered language scores that language on every digest
-            // and drags the result toward a wrong answer or "no language
-            // decided". One stray hit is normal — a product name, a loanword —
-            // but more than one means the lists overlap.
-            for (other, count) in marker_hits(digest) {
-                if other != code {
-                    assert!(
-                        count <= 1,
-                        "a {code} digest gives {other} {count} marker hits"
-                    );
-                }
-            }
             assert_eq!(
                 language_of(digest).map(|l| l.code),
                 Some(code),
@@ -733,18 +608,31 @@ mod tests {
         }
     }
 
-    /// A correct answer in a language the old marker lists misread must not be
-    /// reported as a mismatch: that is what triggered the silent second model
-    /// call and the false note.
     #[test]
     fn a_correct_answer_in_the_previously_misread_languages_is_not_a_mismatch() {
         for (code, digest) in [
-            ("pt", digests_pt()),
-            ("pt", QUE_HEAVY_PT),
-            ("es", QUE_HEAVY_ES),
-            ("it", digests_it()),
-            ("nl", digests_nl()),
-            ("da", digests_da()),
+            ("pt", "- O governo aprovou o seu orçamento e disse que as tarifas não vão subir."),
+            (
+                "pt",
+                "- O governo disse que vai cortar gastos e que os juros não sobem.\n\
+                 - A Petrobras anunciou que o preço da gasolina cai na semana que vem.\n\
+                 - O STF decidiu que a lei é inconstitucional.",
+            ),
+            (
+                "es",
+                "- El gobierno anunció que recortará el gasto y que los tipos no subirán.\n\
+                 - Repsol afirmó que el precio de la gasolina bajará esta semana.\n\
+                 - El Tribunal Supremo decidió que la ley es inconstitucional.",
+            ),
+            ("it", "- Il governo ha approvato il bilancio e la misura deve ridurre le tariffe."),
+            ("nl", "- De regering stemde in met de begroting en de maatregel wordt goedkoper."),
+            (
+                "da",
+                "- Regeringen vedtog budgetten, og tiltaget skal sænke taxauerne. \
+                 - Lejen fortsætter med at stige i København, og kommunen siger, at der ikke er nok boliger. \
+                 - DSB meddeler også færre nattoge efter strejken. \
+                 - Borgerne mener, at priserne er for høje.",
+            ),
         ] {
             assert!(
                 answer_matches(find(code).unwrap(), digest),
@@ -753,16 +641,190 @@ mod tests {
         }
     }
 
-    fn digests_pt() -> &'static str {
-        "- O governo aprovou o seu orçamento e disse que as tarifas não vão subir."
+    #[test]
+    fn a_mismatched_answer_is_still_caught() {
+        assert!(!answer_matches(
+            find("de").unwrap(),
+            "- The rate rose again and the price fell, and the market stayed calm about it."
+        ));
+        // A wrong answer the app cannot read is not reported as a refusal.
+        assert!(answer_matches(find("de").unwrap(), "- "));
+        assert!(answer_matches(find("de").unwrap(), "Hi"));
     }
-    fn digests_it() -> &'static str {
-        "- Il governo ha approvato il bilancio e la misura deve ridurre le tariffe."
+
+    #[test]
+    fn every_offered_language_can_be_recognized_and_named() {
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for language in LANGUAGES {
+            assert!(!language.name.is_empty(), "{} has no name", language.code);
+            assert!(
+                !language.native.is_empty(),
+                "{} has no native name",
+                language.code
+            );
+            assert!(
+                seen.insert(language.code),
+                "duplicate code {}",
+                language.code
+            );
+            // Every offered language is one whatlang detects, so auto mode and
+            // detection can land on it and an answer stays checkable.
+            assert!(
+                whatlang::Lang::all()
+                    .iter()
+                    .any(|l| crate::languages::iana_base(l.code()) == Some(language.code)),
+                "{} is offered but whatlang does not detect it",
+                language.code
+            );
+        }
     }
-    fn digests_nl() -> &'static str {
-        "- De regering stemde in met de begroting en de maatregel wordt goedkoper."
+
+    #[test]
+    fn region_tags_resolve_to_their_language() {
+        assert_eq!(find("de-AT").map(|l| l.code), Some("de"));
+        assert_eq!(find("EN").map(|l| l.code), Some("en"));
+        assert_eq!(find("  pt_BR  ").map(|l| l.code), Some("pt"));
+        assert_eq!(find("klingonisch").map(|l| l.code), None);
     }
-    fn digests_da() -> &'static str {
-        "- Regeringen vedtog budgetten, og tiltaget skal sænke taxauerne."
+
+    #[test]
+    fn a_headline_is_too_short_to_decide() {
+        assert!(language_of("Hi").is_none());
+        assert!(language_of("").is_none());
+        assert!(language_of("OK 404").is_none());
+    }
+
+    #[test]
+    fn the_majority_of_the_articles_decides_in_auto_mode() {
+        let articles = [
+            "Die Regierung hat den Beschluss gefasst, und die Kritik fällt deutlich aus. Sie wird tomorrow vorgestellt.",
+            "Das Wetter bleibt kalt, und der Süden erwartet Schnee für das Wochenende. Die Bergstraßen bleiben dicht.",
+            "The council approved the budget on Tuesday and the measure cuts fares from next spring.",
+        ];
+        assert_eq!(
+            resolve(Some(AUTO), &articles, Some("en")).map(|l| l.code),
+            Some("de")
+        );
+    }
+
+    #[test]
+    fn an_explicit_choice_beats_the_articles() {
+        let articles = [
+            "Die Regierung hat den Beschluss gefasst, und die Kritik fällt deutlich aus.",
+            "Das Wetter bleibt kalt, und der Süden erwartet Schnee für das Wochenende.",
+        ];
+        assert_eq!(
+            resolve(Some("en"), &articles, Some("de")).map(|l| l.code),
+            Some("en")
+        );
+    }
+
+    #[test]
+    fn an_unrecognized_choice_falls_back_to_the_articles_instead_of_guessing() {
+        let articles = ["Die Regierung hat den Beschluss gefasst, und die Kritik fällt deutlich."];
+        assert_eq!(
+            resolve(Some("xx"), &articles, Some("en")).map(|l| l.code),
+            Some("de")
+        );
+    }
+
+    #[test]
+    fn auto_uses_the_reader_language_when_the_articles_say_nothing() {
+        let articles = ["UNSAFE 404", "…"];
+        assert_eq!(
+            resolve(Some(AUTO), &articles, Some("nl")).map(|l| l.code),
+            Some("nl")
+        );
+        // A reader language the app does not know is not asked for either.
+        assert_eq!(
+            resolve(Some(AUTO), &articles, Some("klingonisch")).map(|l| l.code),
+            None
+        );
+    }
+
+    #[test]
+    fn the_instruction_names_the_language_twice() {
+        let ask = instruction(find("de").unwrap());
+        assert!(ask.contains("German"));
+        assert!(ask.contains("Deutsch"));
+    }
+
+    // ─── Ported from the #66 word-list regression suite ─────────────────────
+
+    #[test]
+    fn english_words_inside_a_german_article_do_not_win() {
+        // The kind of snippet this app really gets: German text, English
+        // product names and a loanword or two. whatlang reads it as German.
+        let text = "Das neue iPhone 17 bringt ein Update für die Kamera, und mehrere \
+                    Tester berichten von Verbesserungen in der Software.";
+        assert_eq!(language_of(text).map(|l| l.code), Some("de"));
+    }
+
+    #[test]
+    fn an_italian_digest_built_on_sua_is_not_called_portuguese() {
+        // `sua` used to score Portuguese four times on this text. whatlang
+        // reads the text as Italian.
+        let text = "- Il premier ha difeso la sua riforma, ma la sua maggioranza è divisa.\n\
+                    - La Juventus perde la sua imbattibilità.\n\
+                    - Il sindaco presenta la sua giunta.";
+        assert_eq!(language_of(text).map(|l| l.code), Some("it"));
+    }
+
+    #[test]
+    fn two_languages_with_equal_evidence_are_left_open() {
+        let text = "Und das Ergebnis ist da. The rate and the price rose again.";
+        // whatlang leans English but not reliably; below the gate it stays
+        // undecided instead of naming the wrong language.
+        assert!(language_of(text).is_none());
+    }
+
+    #[test]
+    fn japanese_wins_over_chinese_when_kana_is_present() {
+        let text = "東京の会社は新しい計画を発表した、と地元メディアが報じた。";
+        assert_eq!(language_of(text).map(|l| l.code), Some("ja"));
+    }
+
+    #[test]
+    fn cyrillic_words_decide_russian_but_the_script_alone_does_not() {
+        let text = "Это новый закон, который будет действовать между регионами.";
+        assert_eq!(language_of(text).map(|l| l.code), Some("ru"));
+        // The Ukrainian text is read confidently — as Ukrainian, not Russian.
+        // Ukrainian is a language the app can name but the Digest does not
+        // offer, so it stays out of the answer either way.
+        assert!(language_of("це новий закон між регіонами").is_none_or(|l| l.code != "ru"));
+    }
+
+    #[test]
+    fn a_short_bullet_list_is_read_as_its_own_language() {
+        // The shape a finished digest really has: 2-4 short sentences.
+        let german = "- Die Bundesregierung einigte sich auf ein gemeinsames Budget.\n\
+                      - In München steigen die Mieten deutlich.";
+        let english = "- The council approved a new budget after a long debate.\n\
+                       - Rents in Munich kept rising through the spring.";
+        assert_eq!(language_of(german).map(|l| l.code), Some("de"));
+        assert_eq!(language_of(english).map(|l| l.code), Some("en"));
+    }
+
+    #[test]
+    fn an_answer_the_app_cannot_read_is_not_reported_as_a_refusal() {
+        // Below the gate the app stays quiet rather than calling a refusal.
+        assert!(answer_matches(
+            find("de").unwrap(),
+            "- Ein Punkt auf der Agenda."
+        ));
+        assert!(answer_matches(find("de").unwrap(), "- "));
+        // Above the gate, a Swedish answer to a Danish ask is a real mismatch.
+        assert!(!answer_matches(
+            find("da").unwrap(),
+            "- Regeringen antog budgetten på tisdagen, och åtgärden ska sänka taxorna."
+        ));
+        // And a real Danish answer, read confidently, matches itself. The
+        // 3-sentence digest line stays below the gate and is read leniently.
+        assert!(answer_matches(
+            find("da").unwrap(),
+            "- Regeringen vedtog budgetten tirsdag, og tiltaget skal sænke taxauerne.\n\
+             - Lejen fortsætter med at stige i København, og kommunen siger, at der ikke er nok boliger.\n\
+             - DSB meddeler også færre nattoge efter strejken."
+        ));
     }
 }

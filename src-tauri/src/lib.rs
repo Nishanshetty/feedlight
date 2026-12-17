@@ -1,5 +1,6 @@
 mod commands;
 mod crawler;
+mod languages;
 #[cfg(target_os = "macos")]
 mod macos;
 mod migrations;
