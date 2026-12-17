@@ -32,6 +32,50 @@ fn blocked_message(what: &str) -> String {
     BLOCKED_TEMPLATE.replace("{}", what)
 }
 
+/// Message for bot-challenge interstitials (e.g. heise.de's Friendly Guard /
+/// friendlycaptcha page returned with HTTP 200 instead of the article).
+const CHALLENGE_MESSAGE: &str = "Site requires a bot check before showing the article";
+
+/// Case-insensitive ASCII substring search without allocating a lowercased
+/// copy of the haystack (bodies can be up to MAX_BODY_BYTES).
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.len() > h.len() {
+        return None;
+    }
+    (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    find_ignore_ascii_case(haystack, needle).is_some()
+}
+
+/// Content of the first `<title>` element, if the page has one.
+fn page_title(html: &str) -> Option<&str> {
+    let open = find_ignore_ascii_case(html, "<title")?;
+    let gt = open + "<title".len();
+    let end = html[gt..].find('>')? + gt + 1;
+    let close = find_ignore_ascii_case(&html[end..], "</title")? + end;
+    Some(&html[end..close])
+}
+
+/// Markers of the Friendly Guard / friendlycaptcha challenge page: its
+/// "Verifying your request" headline sits in the `<title>`, and the page
+/// loads friendlycaptcha.com scripts. Both strings also occur on ordinary
+/// articles (captcha widgets on comment/newsletter forms, posts about bot
+/// protection), so a challenge is only detected when the *title* carries the
+/// verifying headline and the page carries a captcha marker.
+fn looks_like_bot_challenge(html: &str) -> bool {
+    let verifying =
+        page_title(html).is_some_and(|t| contains_ignore_ascii_case(t, "verifying your request"));
+    // Short-circuit: most pages never carry the headline, so skip the
+    // whole-page marker scan for them.
+    verifying
+        && (contains_ignore_ascii_case(html, "friendlycaptcha")
+            || contains_ignore_ascii_case(html, "friendly guard"))
+}
+
 /// True if this host looks like a TollBit paywall host (`tollbit.`-prefixed
 /// subdomains of anything, or hosts on tollbit.com itself).
 fn is_tollbit_host(host: &str) -> bool {
@@ -268,7 +312,16 @@ pub async fn fetch_article_html(url: String, user_agent: Option<String>) -> Resu
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok()),
     );
-    Ok(decode_response_text(&bytes, western))
+    let html = decode_response_text(&bytes, western);
+
+    // The site may answer 200 with a Friendly Guard / friendlycaptcha
+    // interstitial instead of the article; fail clearly rather than feeding
+    // captcha HTML to Readability.
+    if looks_like_bot_challenge(&html) {
+        return Err(CHALLENGE_MESSAGE.to_string());
+    }
+
+    Ok(html)
 }
 
 #[derive(serde::Serialize)]
@@ -571,6 +624,46 @@ mod tests {
         );
         assert_eq!(resolve_user_agent(None), BROWSER_USER_AGENT);
         assert_eq!(resolve_user_agent(Some("")), BROWSER_USER_AGENT);
+    }
+
+    #[test]
+    fn detects_friendly_guard_challenge_pages() {
+        // heise.de answers 200 with this interstitial; markers from its HTML.
+        let challenge = "<html><head><title>Verifying your request</title>\
+            <script src=\"https://cdn.jsdelivr.net/npm/@friendlycaptcha/autocompletion\"></script>\
+            </head><body>Friendly Guard</body></html>";
+        assert!(looks_like_bot_challenge(challenge));
+        // The title check is case-insensitive too.
+        assert!(looks_like_bot_challenge(
+            "<TITLE>Verifying your request</TITLE><p>Friendly Guard</p>"
+        ));
+
+        // Headline alone is not a challenge (no captcha marker on the page).
+        assert!(!looks_like_bot_challenge(
+            "<title>Verifying your request</title>"
+        ));
+        // Phrases only in the body are not a challenge either.
+        assert!(!looks_like_bot_challenge(
+            "<title>How bot checks work</title><p>It shows 'Verifying your request' while Friendly Captcha runs.</p>"
+        ));
+        // A captcha-vendor string alone is not a challenge.
+        assert!(!looks_like_bot_challenge("api.friendlycaptcha.com"));
+        assert!(!looks_like_bot_challenge(
+            "<title>Verifying something else</title>"
+        ));
+
+        // A real article that embeds Friendly Captcha on a form must NOT count
+        // as a challenge.
+        assert!(!looks_like_bot_challenge(
+            "<html><body><article><h1>Heise article</h1><p>Text…</p>\
+             <form><label>Kommentar</label>\
+             <script src=\"https://cdn.jsdelivr.net/npm/@friendlycaptcha/widget\"></script>\
+             <div class=\"frc-captcha\" data-sitekey=\"...\"></div></form>\
+             </article></body></html>"
+        ));
+        assert!(!looks_like_bot_challenge(
+            "<html><body><article>Heise article</article></body></html>"
+        ));
     }
 
     #[test]
