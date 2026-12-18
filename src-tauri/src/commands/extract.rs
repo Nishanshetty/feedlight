@@ -238,10 +238,123 @@ fn validate_url(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Fetches raw HTML from the given URL, bypassing CORS restrictions in the WebView.
-/// The frontend processes the HTML with @mozilla/readability for clean article extraction.
+/// What a fetched link turned out to be. Each kind has its own handler in
+/// `fetch_article_html`; supporting a new type means a new variant here, a
+/// rule in `detect_kind` and a handler there.
+#[derive(Debug, PartialEq)]
+enum DocKind {
+    Html,
+    Pdf,
+    /// Plain text, Markdown, JSON, source code: shown as-is.
+    Text,
+    /// Carries the image MIME type (png, jpeg, gif or webp).
+    Image(String),
+    /// Carries the MIME type for the error message.
+    Unsupported(String),
+}
+
+/// The body as the frontend gets it: `{ kind, body }`. For a PDF, `body` is
+/// the extracted plain text; for an image, a URL the reader can put in `src`.
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(tag = "kind", content = "body", rename_all = "lowercase")]
+pub enum FetchedArticle {
+    Html(String),
+    Pdf(String),
+    Text(String),
+    Image(String),
+}
+
+/// Some PDF writers put junk before the header; readers accept it within the
+/// first 1 KiB, so look there too.
+fn looks_like_pdf(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    head.windows(5).any(|w| w == b"%PDF-")
+}
+
+fn looks_like_html(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| *b == b'<')
+}
+
+/// The image formats the reader shows, recognised by their magic bytes. SVG
+/// is left out on purpose: it is a document that can carry scripts.
+fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Decides how to read a response. The bytes win over the header, because
+/// servers often send PDFs and images as `application/octet-stream` or even
+/// `text/html`.
+fn detect_kind(content_type: Option<&str>, bytes: &[u8]) -> DocKind {
+    if looks_like_pdf(bytes) {
+        return DocKind::Pdf;
+    }
+    if let Some(mime) = sniff_image(bytes) {
+        return DocKind::Image(mime.to_string());
+    }
+    let mime = content_type
+        .and_then(|ct| ct.split(';').next())
+        .map(|m| m.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match mime.as_str() {
+        "application/pdf" => DocKind::Pdf,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => DocKind::Image(mime),
+        // Before the xml rule below, which would otherwise take it.
+        "image/svg+xml" => DocKind::Unsupported(mime),
+        // No type, or an HTML/XML flavour: treat as a web page.
+        "" => DocKind::Html,
+        m if m.contains("html") || m.contains("xml") => DocKind::Html,
+        "application/octet-stream" if looks_like_html(bytes) => DocKind::Html,
+        // Text a person can read as-is. A server that labels a web page as
+        // text/plain still gets the web page treatment.
+        m if m.starts_with("text/") || m.contains("json") || m.contains("javascript") => {
+            if looks_like_html(bytes) {
+                DocKind::Html
+            } else {
+                DocKind::Text
+            }
+        }
+        _ => DocKind::Unsupported(mime),
+    }
+}
+
+/// Where the reader should load an image from. An https image loads from its
+/// own URL (the CSP allows `img-src https:`), which also keeps a saved copy
+/// small; anything else is inlined as a `data:` URL from the bytes we have.
+fn image_src(final_url: &Url, mime: &str, bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    if final_url.scheme() == "https" {
+        return final_url.to_string();
+    }
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// Fetches a link and returns it in a form the reader can show, bypassing CORS
+/// restrictions in the WebView. Web pages come back as HTML for
+/// @mozilla/readability, PDFs as extracted text, text files as-is and images
+/// as a URL to display. With `html_only` (link previews) anything but a web
+/// page is an error, so a hover never pays for PDF extraction.
 #[tauri::command]
-pub async fn fetch_article_html(url: String, user_agent: Option<String>) -> Result<String, String> {
+pub async fn fetch_article_html(
+    url: String,
+    user_agent: Option<String>,
+    html_only: Option<bool>,
+) -> Result<FetchedArticle, String> {
     validate_url(&url)?;
 
     let client = build_client(user_agent.as_deref(), "article")?;
@@ -262,13 +375,30 @@ pub async fn fetch_article_html(url: String, user_agent: Option<String>) -> Resu
 
     let bytes = read_capped(&mut response, "Article").await?;
 
-    let western = wants_cp1252_family(
-        response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok()),
-    );
-    Ok(decode_response_text(&bytes, western))
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    let western = wants_cp1252_family(content_type);
+    let kind = detect_kind(content_type, &bytes);
+
+    if html_only.unwrap_or(false) && kind != DocKind::Html {
+        return Err("Not a web page".to_string());
+    }
+
+    match kind {
+        DocKind::Html => Ok(FetchedArticle::Html(decode_response_text(&bytes, western))),
+        DocKind::Text => Ok(FetchedArticle::Text(decode_response_text(&bytes, western))),
+        DocKind::Pdf => Ok(FetchedArticle::Pdf(
+            super::pdf::text_from_bytes_async(bytes).await?,
+        )),
+        DocKind::Image(mime) => Ok(FetchedArticle::Image(image_src(
+            response.url(),
+            &mime,
+            &bytes,
+        ))),
+        DocKind::Unsupported(mime) => Err(format!("Can't show this file type ({mime}) here")),
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -561,6 +691,144 @@ mod tests {
         assert!(is_blocked_status(reqwest::StatusCode::PAYMENT_REQUIRED));
         assert!(!is_blocked_status(reqwest::StatusCode::FORBIDDEN));
         assert!(!is_blocked_status(reqwest::StatusCode::NOT_FOUND));
+    }
+
+    const PDF_BYTES: &[u8] = b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n8 0 obj";
+
+    #[test]
+    fn detect_kind_reads_web_pages_as_html() {
+        let html = b"<!doctype html><p>hi</p>";
+        assert_eq!(
+            detect_kind(Some("text/html; charset=utf-8"), html),
+            DocKind::Html
+        );
+        assert_eq!(
+            detect_kind(Some("application/xhtml+xml"), html),
+            DocKind::Html
+        );
+        assert_eq!(detect_kind(Some("TEXT/HTML"), html), DocKind::Html);
+        assert_eq!(detect_kind(None, html), DocKind::Html);
+    }
+
+    #[test]
+    fn detect_kind_finds_pdfs_by_type_or_bytes() {
+        // The zhangzk.net case: raw PDF bytes were decoded as text.
+        assert_eq!(
+            detect_kind(Some("application/pdf"), PDF_BYTES),
+            DocKind::Pdf
+        );
+        assert_eq!(
+            detect_kind(Some("application/octet-stream"), PDF_BYTES),
+            DocKind::Pdf
+        );
+        assert_eq!(detect_kind(Some("text/html"), PDF_BYTES), DocKind::Pdf);
+        assert_eq!(detect_kind(None, PDF_BYTES), DocKind::Pdf);
+        let mut junk_first = b"\r\n\r\n".to_vec();
+        junk_first.extend_from_slice(PDF_BYTES);
+        assert_eq!(detect_kind(None, &junk_first), DocKind::Pdf);
+    }
+
+    #[test]
+    fn detect_kind_marks_other_binaries_unsupported() {
+        assert_eq!(
+            detect_kind(Some("application/zip"), b"PK\x03\x04"),
+            DocKind::Unsupported("application/zip".into())
+        );
+        assert_eq!(
+            detect_kind(Some("application/octet-stream"), b"\x00\x01\x02"),
+            DocKind::Unsupported("application/octet-stream".into())
+        );
+        assert_eq!(
+            detect_kind(Some("video/mp4"), b"\x00\x00\x00\x18ftypmp42"),
+            DocKind::Unsupported("video/mp4".into())
+        );
+    }
+
+    #[test]
+    fn detect_kind_finds_images_by_type_or_bytes() {
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00";
+        let jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF";
+        let gif = b"GIF89a\x01\x00";
+        let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 ";
+        let image = |m: &str| DocKind::Image(m.into());
+        assert_eq!(detect_kind(Some("image/png"), png), image("image/png"));
+        // Bytes win over a generic or wrong header, and set the real type.
+        assert_eq!(
+            detect_kind(Some("application/octet-stream"), jpeg),
+            image("image/jpeg")
+        );
+        assert_eq!(detect_kind(Some("image/png"), gif), image("image/gif"));
+        assert_eq!(detect_kind(None, webp), image("image/webp"));
+        assert_eq!(detect_kind(Some("image/webp"), b""), image("image/webp"));
+    }
+
+    #[test]
+    fn detect_kind_refuses_svg() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script/></svg>";
+        assert_eq!(
+            detect_kind(Some("image/svg+xml"), svg),
+            DocKind::Unsupported("image/svg+xml".into())
+        );
+    }
+
+    #[test]
+    fn detect_kind_reads_text_files_as_text() {
+        assert_eq!(
+            detect_kind(Some("text/plain; charset=utf-8"), b"Hello"),
+            DocKind::Text
+        );
+        assert_eq!(
+            detect_kind(Some("text/markdown"), b"# Title"),
+            DocKind::Text
+        );
+        assert_eq!(
+            detect_kind(Some("application/json"), b"{\"a\":1}"),
+            DocKind::Text
+        );
+        assert_eq!(
+            detect_kind(Some("text/javascript"), b"let a = 1;"),
+            DocKind::Text
+        );
+        // A web page mislabelled as text/plain still reads as a page.
+        assert_eq!(
+            detect_kind(Some("text/plain"), b"<!doctype html><p>hi"),
+            DocKind::Html
+        );
+    }
+
+    #[test]
+    fn image_src_links_https_and_inlines_the_rest() {
+        let https = Url::parse("https://x.net/a.png").unwrap();
+        assert_eq!(
+            image_src(&https, "image/png", b"abc"),
+            "https://x.net/a.png"
+        );
+        let http = Url::parse("http://x.net/a.png").unwrap();
+        assert_eq!(
+            image_src(&http, "image/png", b"abc"),
+            "data:image/png;base64,YWJj"
+        );
+    }
+
+    #[test]
+    fn detect_kind_keeps_mislabelled_html_readable() {
+        let html = b"\n  <html><body>hi</body></html>";
+        assert_eq!(
+            detect_kind(Some("application/octet-stream"), html),
+            DocKind::Html
+        );
+    }
+
+    #[test]
+    fn fetched_article_serializes_as_kind_and_body() {
+        let json = serde_json::to_string(&FetchedArticle::Pdf("text".into())).unwrap();
+        assert_eq!(json, r#"{"kind":"pdf","body":"text"}"#);
+        let json = serde_json::to_string(&FetchedArticle::Html("<p>".into())).unwrap();
+        assert_eq!(json, r#"{"kind":"html","body":"<p>"}"#);
+        let json = serde_json::to_string(&FetchedArticle::Text("a".into())).unwrap();
+        assert_eq!(json, r#"{"kind":"text","body":"a"}"#);
+        let json = serde_json::to_string(&FetchedArticle::Image("u".into())).unwrap();
+        assert_eq!(json, r#"{"kind":"image","body":"u"}"#);
     }
 
     #[test]

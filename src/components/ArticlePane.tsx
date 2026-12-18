@@ -44,6 +44,7 @@ import {
   queueObsidianSync,
 } from "../lib/obsidian-sync";
 import { isYouTubeWatch } from "../lib/feed-card";
+import { fileToReaderContent, type FetchedArticle } from "../lib/fetched-file";
 import { articleParagraphs, tagSpeakableBlocks } from "../lib/tts-text";
 import {
   asVoiceLike,
@@ -1636,12 +1637,27 @@ export default function ArticlePane({
       }
 
       try {
-        const html = await invoke<string>("fetch_article_html", {
+        const fetched = await invoke<FetchedArticle>("fetch_article_html", {
           url,
           userAgent: navigator.userAgent,
         });
         if (stale) return;
-        const doc = new DOMParser().parseFromString(html, "text/html");
+        if (fetched.kind !== "html") {
+          const file = fileToReaderContent(fetched, url);
+          setResult(
+            file
+              ? { state: "ok", byline: null, lang: null, ...file }
+              : {
+                  state: "error",
+                  message:
+                    fetched.kind === "pdf"
+                      ? "No readable text in this PDF"
+                      : "This file is empty",
+                },
+          );
+          return;
+        }
+        const doc = new DOMParser().parseFromString(fetched.body, "text/html");
         // Set base URL so relative links resolve correctly
         const base = doc.createElement("base");
         base.href = url;
@@ -1836,11 +1852,15 @@ export default function ArticlePane({
         let data = previewCacheRef.current.get(href);
         if (data === undefined) {
           try {
-            const html = await invoke<string>("fetch_article_html", {
+            const fetched = await invoke<FetchedArticle>("fetch_article_html", {
               url: href,
               userAgent: navigator.userAgent,
+              htmlOnly: true,
             });
-            data = parseLinkPreview(html, href);
+            data =
+              fetched.kind === "html"
+                ? parseLinkPreview(fetched.body, href)
+                : null;
           } catch {
             data = null;
           }

@@ -9,6 +9,7 @@ import { useFeedRefresh } from "../lib/hooks/use-feed-refresh";
 import { useRefreshStatus } from "../lib/hooks/use-refresh-status";
 import { getLastSyncedAt } from "../lib/db";
 import { ReaderProvider, useReader } from "../lib/reader-context";
+import { pdfTextToHtml, pdfTitleFromPath } from "../lib/pdf";
 
 /**
  * Below this the window can't seat rail + reader + list at once: 256 rail +
@@ -28,31 +29,6 @@ function useViewportWidth(): number {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   return width;
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-/** Turn extracted PDF text into simple paragraph HTML for the reader. */
-function pdfTextToHtml(text: string): string {
-  const byBlank = text
-    .split(/\n\s*\n/)
-    .map((s) => s.replace(/\s+/g, " ").trim())
-    .filter(Boolean);
-  const paras =
-    byBlank.length > 1
-      ? byBlank
-      : text
-          .split(/\n/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-  return paras.map((p) => `<p>${escapeHtml(p)}</p>`).join("");
-}
-
-function pdfTitleFromPath(path: string): string {
-  const base = path.split(/[\\/]/).pop() ?? "Document";
-  return base.replace(/\.pdf$/i, "");
 }
 
 function formatSynced(iso: string | null, now: number): string | null {
